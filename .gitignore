@@ -1,0 +1,41 @@
+# ---- 环境配置（只提交 .env.example）----
+.env
+.env.local
+*.local
+
+# ---- Java / Maven ----
+backend/target/
+*.class
+*.jar
+!.mvn/wrapper/maven-wrapper.jar
+
+# ---- Node / 前端 ----
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+npm-debug.log*
+pnpm-debug.log*
+
+# ---- Python ----
+agent/.venv/
+agent/uv.lock
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# ---- IDE / 系统 ----
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+
+# ---- 工具/会话产物 ----
+.workbuddy/
+
+# ---- 运行时产物 ----
+logs/
+*.log
+hs_err_pid*.log
+.tmp/

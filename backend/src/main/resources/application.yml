@@ -1,0 +1,147 @@
+server:
+  port: ${AIDA_SERVER_PORT:8080}
+  # 空值 = 由运行时决定绑定网卡；本地开发在 .env 里写回环地址，server profile 写 0.0.0.0
+  address: ${AIDA_SERVER_ADDRESS:}
+  shutdown: graceful
+  compression:
+    enabled: true
+    mime-types: application/json,text/event-stream
+
+spring:
+  application:
+    name: aida-backend
+  # 配置全部外置：优先读当前目录 / 上级目录的 .env（properties 语法），缺失不报错
+  config:
+    import:
+      - optional:file:./.env[.properties]
+      - optional:file:../.env[.properties]
+  profiles:
+    active: ${AIDA_PROFILE:dev}
+  threads:
+    virtual:
+      enabled: true
+  mvc:
+    async:
+      request-timeout: ${AIDA_SSE_TIMEOUT_MS:600000}
+  jackson:
+    default-property-inclusion: non_null
+    time-zone: UTC
+    date-format: yyyy-MM-dd'T'HH:mm:ss.SSS'Z'
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://${AIDA_DB_HOST}:${AIDA_DB_PORT}/${AIDA_DB_NAME}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true&rewriteBatchedStatements=true
+    username: ${AIDA_DB_USER}
+    password: ${AIDA_DB_PASSWORD}
+    hikari:
+      pool-name: aida-pool
+      maximum-pool-size: ${AIDA_DB_POOL_MAX:10}
+      minimum-idle: ${AIDA_DB_POOL_MIN:2}
+      connection-timeout: 5000
+      initialization-fail-timeout: -1
+  data:
+    redis:
+      host: ${AIDA_REDIS_HOST}
+      port: ${AIDA_REDIS_PORT}
+      password: ${AIDA_REDIS_PASSWORD}
+      timeout: 3s
+      connect-timeout: 3s
+      lettuce:
+        pool:
+          enabled: true
+          max-active: 16
+          max-idle: 8
+          min-idle: 0
+  flyway:
+    enabled: true
+    baseline-on-migrate: true
+    baseline-version: 0
+    validate-on-migrate: true
+    locations: classpath:db/migration/${AIDA_DB_DIALECT:mysql}
+    table: flyway_schema_history
+
+mybatis-plus:
+  mapper-locations: classpath*:mapper/**/*.xml
+  configuration:
+    map-underscore-to-camel-case: true
+    cache-enabled: false
+  global-config:
+    banner: false
+    db-config:
+      # 主键由应用层生成 ULID 字符串，禁止数据库自增
+      id-type: input
+      table-underline: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      show-details: ${AIDA_HEALTH_DETAILS:always}
+      probes:
+        enabled: true
+  health:
+    redis:
+      enabled: true
+    db:
+      enabled: true
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+    operations-sorter: method
+
+aida:
+  version: ${AIDA_APP_VERSION:0.1.0-m0}
+  request-timeout-ms: ${AIDA_REQUEST_TIMEOUT_MS:30000}
+  features:
+    echo: true
+    chat: false
+    knowledge: false
+    schedule: false
+    license: false
+  agent:
+    base-url: ${AIDA_AGENT_BASE_URL}
+    internal-token: ${AIDA_INTERNAL_TOKEN}
+    echo-path: ${AIDA_AGENT_ECHO_PATH:/internal/v1/echo/stream}
+    health-path: ${AIDA_AGENT_HEALTH_PATH:/health}
+    timeout-sec: ${AIDA_AGENT_TIMEOUT_SEC:120}
+  security:
+    jwt-secret: ${AIDA_JWT_SECRET}
+    access-ttl: ${AIDA_JWT_ACCESS_TTL:15m}
+    issuer: ${AIDA_JWT_ISSUER:aida}
+    cors-allowed-origins: ${AIDA_CORS_ORIGINS:}
+    echo-permit-all: ${AIDA_ECHO_PERMIT_ALL:true}
+  auth:
+    single-user:
+      username: ${AIDA_ADMIN_USERNAME}
+      password-hash: ${AIDA_ADMIN_PASSWORD_HASH}
+      display-name: ${AIDA_ADMIN_DISPLAY_NAME:AIDA Admin}
+      role: ${AIDA_ADMIN_ROLE:ADMIN}
+  echo:
+    char-delay-ms: ${AIDA_ECHO_CHAR_DELAY_MS:100}
+    heartbeat-sec: ${AIDA_ECHO_HEARTBEAT_SEC:15}
+    stream-timeout-ms: ${AIDA_SSE_TIMEOUT_MS:600000}
+    text: ${AIDA_ECHO_TEXT:pong}
+  infra:
+    probe:
+      enabled: ${AIDA_INFRA_PROBE_ENABLED:true}
+      qdrant-url: ${AIDA_QDRANT_URL:}
+      qdrant-api-key: ${AIDA_QDRANT_API_KEY:}
+      minio-url: ${AIDA_MINIO_URL:}
+      timeout-ms: ${AIDA_INFRA_PROBE_TIMEOUT_MS:2000}
+  upload:
+    max-size: 2GB
+    allow-types: pdf,docx,xlsx,png,jpg,md,txt,zip
+  license:
+    enabled: false
+  hardware-check:
+    enabled: false
+
+logging:
+  level:
+    root: INFO
+    com.aida: ${AIDA_LOG_LEVEL:INFO}

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+    <!--
+      M0 只输出控制台日志，格式里固定带 traceId，便于把
+      前端 → backend → agent 三段日志串起来（SPEC §11.1）。
+      滚动文件日志在 M1 接 packaging 时再补，路径必须配置化。
+    -->
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level [%thread] [%X{traceId:--}] %logger{36} - %msg%n</pattern>
+            <charset>UTF-8</charset>
+        </encoder>
+    </appender>
+
+    <logger name="com.aida" level="INFO"/>
+    <logger name="org.springframework.web.servlet.mvc.method.annotation" level="INFO"/>
+
+    <root level="INFO">
+        <appender-ref ref="CONSOLE"/>
+    </root>
+</configuration>

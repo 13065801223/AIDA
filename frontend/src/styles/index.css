@@ -1,0 +1,92 @@
+:root {
+  --aida-bg: #f5f7fa;
+  --aida-text: #1f2937;
+  --aida-muted: #6b7280;
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--aida-bg);
+  color: var(--aida-text);
+  font-family: 'Segoe UI', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
+}
+
+.aida-page {
+  max-width: 880px;
+  margin: 0 auto;
+  padding: 32px 20px 64px;
+}
+
+.aida-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.aida-header__title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.aida-header__subtitle {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--aida-muted);
+}
+
+.aida-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.aida-output {
+  min-height: 120px;
+  padding: 16px;
+  border-radius: 8px;
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-size: 15px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.aida-output--empty {
+  color: #9ca3af;
+}
+
+.aida-footer {
+  margin-top: 20px;
+  font-size: 12px;
+  color: var(--aida-muted);
+  line-height: 1.8;
+}
+
+.aida-cursor::after {
+  content: '▍';
+  animation: aida-blink 1s steps(2, start) infinite;
+  color: #409eff;
+}
+
+@keyframes aida-blink {
+  to {
+    visibility: hidden;
+  }
+}

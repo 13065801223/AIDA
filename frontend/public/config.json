@@ -1,0 +1,15 @@
+{
+  "appName": "AIDA",
+  "apiBase": "/api/v1",
+  "requestTimeout": 30000,
+  "features": {
+    "echo": true,
+    "chat": false,
+    "knowledge": false,
+    "schedule": false,
+    "license": false
+  },
+  "sse": {
+    "heartbeatSec": 15
+  }
+}

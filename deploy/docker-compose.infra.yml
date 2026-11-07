@@ -1,0 +1,112 @@
+name: aida-infra
+
+# AIDA 本地/服务器中间件
+# 用法：
+#   cp deploy/.env.example deploy/.env    # 改掉所有 CHANGE_ME
+#   docker compose -f deploy/docker-compose.infra.yml --env-file deploy/.env up -d
+# 桌面发行版不使用本文件（走 SQLite + Qdrant local + 本地盘）。
+
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: aida-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-aida_root_dev}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-aida}
+      MYSQL_USER: ${MYSQL_USER:-aida}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-aida_dev_only}
+      TZ: Asia/Shanghai
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --default-time-zone=+08:00
+      - --max-connections=200
+    ports:
+      - "${MYSQL_PORT:-3306}:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: aida-redis
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      # 关键：checkpoint 存放在这里，绝不能被 LRU 淘汰
+      - --maxmemory-policy
+      - noeviction
+      - --requirepass
+      - ${REDIS_PASSWORD:-aida_redis_dev}
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis-data:/data
+    environment:
+      # 健康检查在容器内执行，redis-cli 用它鉴权（REDIS_PASSWORD 不会自动进容器环境）
+      REDISCLI_AUTH: ${REDIS_PASSWORD:-aida_redis_dev}
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  qdrant:
+    image: qdrant/qdrant:v1.12.4
+    container_name: aida-qdrant
+    restart: unless-stopped
+    environment:
+      QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:-aida_qdrant_dev}
+      QDRANT__LOG_LEVEL: INFO
+    ports:
+      - "${QDRANT_HTTP_PORT:-6333}:6333"
+      - "${QDRANT_GRPC_PORT:-6334}:6334"
+    volumes:
+      - qdrant-data:/qdrant/storage
+
+  minio:
+    image: minio/minio:latest
+    container_name: aida-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-aida}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-aida_minio_dev}
+      MINIO_BROWSER_REDIRECT_URL: ${MINIO_CONSOLE_URL:-http://127.0.0.1:9001}
+    ports:
+      - "${MINIO_API_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - minio-data:/data
+
+  # M4 起才需要：docker compose --profile mq up -d
+  rabbitmq:
+    image: rabbitmq:4-management
+    container_name: aida-rabbitmq
+    restart: unless-stopped
+    profiles: ["mq"]
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-aida}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-aida_rabbit_dev}
+    ports:
+      - "${RABBITMQ_PORT:-5672}:5672"
+      - "${RABBITMQ_UI_PORT:-15672}:15672"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+
+volumes:
+  mysql-data:
+  redis-data:
+  qdrant-data:
+  minio-data:
+  rabbitmq-data:

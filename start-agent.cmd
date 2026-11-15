@@ -1,23 +1,34 @@
 @echo off
 rem ============================================================
-rem  AIDA agent launcher  (double-click me)
+rem  AIDA agent launcher  --  double-click me.
+rem
+rem  Runs in the FOREGROUND of this console window. No start /b,
+rem  no hidden window: every log line below belongs to this window.
+rem  Closing the window stops the agent.
+rem
+rem  Keep messages ASCII-only: a .cmd file is read with the OEM
+rem  codepage (936 here), so UTF-8 Chinese turns into garbage.
 rem
 rem  Two things this file works around:
-rem
-rem  1) .venv\Scripts\python.exe is a ~270KB venv *launcher stub*,
-rem     not the interpreter. On some machines that stub gets run at
-rem     LOW integrity, and low integrity cannot attach windows to
-rem     the desktop nor write files owned by a normal user process.
-rem     The real interpreter (pyvenv.cfg -> home) stays Medium, so
-rem     we run that one with PYTHONPATH pointing at the venv.
-rem
-rem  2) An old agent may still hold port 8000. We stop it first.
-rem
-rem  Everything is done with built-in commands on purpose: this
-rem  file must work on its own, without any helper script.
+rem   1) .venv\Scripts\python.exe is a ~270KB venv *launcher stub*,
+rem      not the interpreter. On some machines that stub runs at LOW
+rem      integrity, and low integrity cannot attach windows to the
+rem      desktop nor write files owned by a normal user process.
+rem      The real interpreter (pyvenv.cfg -> home) stays Medium, so
+rem      we run that one with PYTHONPATH pointing at the venv.
+rem   2) An old agent may still hold port 8000; stop it first.
 rem ============================================================
 setlocal
+title AIDA agent  -  keep this window open
+color 07
 cd /d "%~dp0agent"
+
+echo ==========================================================
+echo   AIDA agent launcher
+echo   All logs below belong to THIS window.
+echo   Closing this window stops the agent.
+echo ==========================================================
+echo.
 
 rem ---- 1) pick interpreter -------------------------------------------------
 rem  Do not put these sets inside one bracket block: %VAR% is expanded when
@@ -46,9 +57,16 @@ echo ==========================================================
 echo  [1/2] Interpreter
 echo        %PY%
 if defined PYTHONPATH echo        PYTHONPATH=%PYTHONPATH%
-echo  [1/2] Integrity of THIS process ^(want Medium^):
-rem  用绝对路径：PATH 里若混进 Git/msys 的 whoami，参数不认（会报 extra operand）
-"%SystemRoot%\System32\whoami.exe" /groups | findstr /i "Mandatory"
+echo  [1/2] Integrity of THIS process:
+rem  Absolute path: if Git/msys whoami is on PATH, it rejects /groups.
+rem  Only ask "is it Medium?" instead of dumping the localized line (its tail
+rem  is codepage garbage and just adds noise).
+"%SystemRoot%\System32\whoami.exe" /groups | findstr /i /c:"Medium Mandatory Level" >nul
+if errorlevel 1 (
+  echo        NOT Medium  ^<- GUI windows and file writes may fail; see docs
+) else (
+  echo        Medium      ^<- OK
+)
 echo.
 
 rem ---- 2) free port 8000, then start ---------------------------------------

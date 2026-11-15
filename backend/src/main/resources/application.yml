@@ -5,7 +5,9 @@ server:
   shutdown: graceful
   compression:
     enabled: true
-    mime-types: application/json,text/event-stream
+    # 与 Spring Boot 默认一致，唯独把 text/event-stream 排除：
+    # gzip 会攒帧（flush 落到 GzipOutputFilter），逐字流式被打散，断连时还多一层包装异常
+    mime-types: text/html,text/xml,text/plain,text/css,text/javascript,application/javascript,application/json,application/xml
 
 spring:
   application:
@@ -106,9 +108,11 @@ springdoc:
 aida:
   version: ${AIDA_APP_VERSION:0.1.0-m0}
   request-timeout-ms: ${AIDA_REQUEST_TIMEOUT_MS:30000}
+  # 本地数据目录：主密钥文件、桌面版 SQLite、转录都落这里（不写死盘符）
+  data-dir: ${AIDA_DATA_DIR:${user.home}/.aida}
   features:
     echo: true
-    chat: false
+    chat: true
     knowledge: false
     schedule: false
     license: false
@@ -116,6 +120,7 @@ aida:
     base-url: ${AIDA_AGENT_BASE_URL}
     internal-token: ${AIDA_INTERNAL_TOKEN}
     echo-path: ${AIDA_AGENT_ECHO_PATH:/internal/v1/echo/stream}
+    run-path: ${AIDA_AGENT_RUN_PATH:/internal/v1/runs}
     health-path: ${AIDA_AGENT_HEALTH_PATH:/health}
     timeout-sec: ${AIDA_AGENT_TIMEOUT_SEC:120}
   security:
@@ -123,7 +128,11 @@ aida:
     access-ttl: ${AIDA_JWT_ACCESS_TTL:15m}
     issuer: ${AIDA_JWT_ISSUER:aida}
     cors-allowed-origins: ${AIDA_CORS_ORIGINS:}
-    echo-permit-all: ${AIDA_ECHO_PERMIT_ALL:true}
+    # M0 的临时开放已收口：echo 现在也要登录（自检页在路由守卫之后）
+    echo-permit-all: ${AIDA_ECHO_PERMIT_ALL:false}
+    # 模型 API Key 的加密主密钥：服务器用环境变量；留空则用 ${aida.data-dir}/master.key
+    master-key: ${AIDA_MASTER_KEY:}
+    master-key-file: ${AIDA_MASTER_KEY_FILE:}
   auth:
     single-user:
       username: ${AIDA_ADMIN_USERNAME}
@@ -135,6 +144,16 @@ aida:
     heartbeat-sec: ${AIDA_ECHO_HEARTBEAT_SEC:15}
     stream-timeout-ms: ${AIDA_SSE_TIMEOUT_MS:600000}
     text: ${AIDA_ECHO_TEXT:pong}
+  approval:
+    # 与 agent 的 AIDA_AGENT_APPROVAL_TTL_SEC 必须一致，否则两边倒计时会打架
+    ttl-sec: ${AIDA_APPROVAL_TTL_SEC:120}
+  run:
+    max-steps: ${AIDA_RUN_MAX_STEPS:30}
+    timeout-sec: ${AIDA_RUN_TIMEOUT_SEC:600}
+    heartbeat-ms: ${AIDA_RUN_HEARTBEAT_MS:15000}
+    stale-sec: ${AIDA_RUN_STALE_SEC:90}
+    session-lock-enabled: ${AIDA_RUN_SESSION_LOCK:true}
+    event-flush-ms: ${AIDA_RUN_EVENT_FLUSH_MS:200}
   retention:
     # run_event 是唯一允许物理清理的证据表（ADR-0002 白名单）
     run-event-days: ${AIDA_RUN_EVENT_RETENTION_DAYS:30}

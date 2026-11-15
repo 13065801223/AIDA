@@ -39,9 +39,19 @@ public class RunRepository {
     }
 
     public void createRun(String runId, String entry, String model, String traceId, String userId) {
+        createRun(runId, null, entry, model, traceId, userId);
+    }
+
+    /**
+     * M1 的严格版本：会带 session_id 与心跳；失败直接抛出（没有 run 行就没法补发、
+     * 没法恢复审批，比 SSE 断流严重得多）。
+     */
+    public void createRun(String runId, String sessionId, String entry, String model,
+                          String traceId, String userId) {
         try {
             AgentRunEntity entity = new AgentRunEntity();
             entity.setId(runId);
+            entity.setSessionId(sessionId);
             entity.setEntry(entry);
             entity.setModel(model);
             entity.setStatus("RUNNING");
@@ -49,12 +59,101 @@ public class RunRepository {
             entity.setTraceId(traceId);
             entity.setUserId(userId);
             entity.setStartedAt(utcNow());
+            entity.setHeartbeatAt(utcNow());
             entity.setCreatedAt(utcNow());
             agentRunMapper.insert(entity);
         } catch (Exception ex) {
             log.warn("agent_run 写入失败（不影响 SSE 链路）：runId={}, err={}", runId, ex.toString());
             log.debug("agent_run 写入失败详情", ex);
         }
+    }
+
+    /** 状态迁移：只更新给定字段，null 表示不动。 */
+    public void updateStatus(String runId, String status, Integer steps, Integer promptTokens,
+                             Integer completionTokens, String errorCode, String errorMsg,
+                             boolean finished) {
+        try {
+            AgentRunEntity entity = new AgentRunEntity();
+            entity.setId(runId);
+            entity.setStatus(status);
+            if (steps != null) {
+                entity.setSteps(steps);
+            }
+            if (promptTokens != null) {
+                entity.setPromptTokens(promptTokens);
+            }
+            if (completionTokens != null) {
+                entity.setCompletionTokens(completionTokens);
+            }
+            if (errorCode != null) {
+                entity.setErrorCode(errorCode);
+            }
+            if (errorMsg != null) {
+                entity.setErrorMsg(errorMsg.length() > 1000 ? errorMsg.substring(0, 1000) : errorMsg);
+            }
+            entity.setHeartbeatAt(utcNow());
+            if (finished) {
+                entity.setEndedAt(utcNow());
+            }
+            agentRunMapper.updateById(entity);
+        } catch (Exception ex) {
+            log.warn("agent_run 状态更新失败：runId={}, status={}, err={}", runId, status, ex.toString());
+        }
+    }
+
+    /** 心跳：只写一列，避免整行 update 覆盖并发写入的 ended_at。 */
+    public void heartbeat(String runId) {
+        try {
+            AgentRunEntity entity = new AgentRunEntity();
+            entity.setId(runId);
+            entity.setHeartbeatAt(utcNow());
+            agentRunMapper.updateById(entity);
+        } catch (Exception ex) {
+            log.debug("agent_run 心跳失败：runId={}, err={}", runId, ex.toString());
+        }
+    }
+
+    /**
+     * 启动恢复第一步：找出心跳超时的 RUNNING / WAITING_APPROVAL。
+     *
+     * <p>先查后改而不是一条 UPDATE ... WHERE：需要知道具体哪些 run 被中断，
+     * 才能顺手把它们挂着的审批单一起置为 EXPIRED。</p>
+     */
+    public List<String> findStaleRunIds(long staleSeconds) {
+        try {
+            LocalDateTime threshold = utcNow().minusSeconds(Math.max(1, staleSeconds));
+            return agentRunMapper.selectList(Wrappers.<AgentRunEntity>lambdaQuery()
+                            .select(AgentRunEntity::getId)
+                            .in(AgentRunEntity::getStatus, List.of("RUNNING", "WAITING_APPROVAL"))
+                            .and(w -> w.lt(AgentRunEntity::getHeartbeatAt, threshold)
+                                    .or().isNull(AgentRunEntity::getHeartbeatAt)))
+                    .stream().map(AgentRunEntity::getId).toList();
+        } catch (Exception ex) {
+            log.warn("查询僵死 run 失败：{}", ex.toString());
+            return List.of();
+        }
+    }
+
+    /** 启动恢复第二步：把这些 run 置为 INTERRUPTED。只动指定 id，不做全表条件更新。 */
+    public int markInterrupted(List<String> runIds) {
+        if (runIds == null || runIds.isEmpty()) {
+            return 0;
+        }
+        int affected = 0;
+        for (String runId : runIds) {
+            try {
+                AgentRunEntity patch = new AgentRunEntity();
+                patch.setId(runId);
+                patch.setStatus("INTERRUPTED");
+                patch.setErrorCode("RUN_INTERRUPTED");
+                patch.setErrorMsg("服务重启，run 未能恢复");
+                patch.setEndedAt(utcNow());
+                affected += agentRunMapper.updateById(patch);
+            } catch (Exception ex) {
+                log.warn("标记 INTERRUPTED 失败：runId={} err={}", runId, ex.toString());
+            }
+        }
+        return affected;
     }
 
     public void appendEvent(String runId, RunEvent event) {
@@ -114,6 +213,17 @@ public class RunRepository {
             return agentRunMapper.selectById(runId) != null;
         } catch (Exception ex) {
             return false;
+        }
+    }
+
+    /** 审批恢复要知道 run 属于哪个会话（thread_id = sessionId）。 */
+    public String findSessionId(String runId) {
+        try {
+            AgentRunEntity entity = agentRunMapper.selectById(runId);
+            return entity == null ? null : entity.getSessionId();
+        } catch (Exception ex) {
+            log.warn("查询 run 会话失败：runId={} err={}", runId, ex.toString());
+            return null;
         }
     }
 

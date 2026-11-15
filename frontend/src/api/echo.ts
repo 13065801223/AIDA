@@ -1,5 +1,5 @@
 import { fetchEventSource } from '@microsoft/fetch-event-source'
-import { postJson } from './http'
+import { authHeaders, postJson } from './http'
 import { apiUrl } from './runtime'
 
 export interface EchoEvent {
@@ -31,7 +31,7 @@ export function openEchoStream(runId: string, handlers: EchoHandlers, lastEventI
 
   fetchEventSource(url, {
     method: 'GET',
-    headers: { Accept: 'text/event-stream' },
+    headers: authHeaders({ Accept: 'text/event-stream' }),
     signal: controller.signal,
     // 页面切走时不中断，避免 stream 被浏览器挂起
     openWhenHidden: true,

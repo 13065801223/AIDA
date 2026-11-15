@@ -25,9 +25,24 @@ public enum ErrorCode {
     LOGIN_FAILED(10005, "用户名或密码错误", 401),
     RATE_LIMITED(10006, "请求过于频繁", 429),
 
+    SESSION_NOT_FOUND(20001, "会话不存在", 404),
+    MESSAGE_EMPTY(20002, "消息内容不能为空", 400),
+
     RUN_NOT_FOUND(30001, "run 不存在或已过期", 404),
     RUN_CANCELLED(30002, "run 已取消", 409),
     RUN_TIMEOUT(30003, "run 超时", 504),
+    RUN_BUSY(30004, "同一会话上一条消息还在执行，请等待完成", 409),
+    RUN_STEP_LIMIT(30005, "步数超过上限", 409),
+    RUN_INTERRUPTED(30006, "run 因服务重启被中断", 409),
+
+    APPROVAL_NOT_FOUND(40001, "审批单不存在", 404),
+    APPROVAL_EXPIRED(40002, "审批已超时，已自动拒绝", 409),
+    APPROVAL_ALREADY_DECIDED(40003, "审批单已被处理，不可重复使用", 409),
+    APPROVAL_MISMATCH(40004, "审批摘要与待执行内容不一致", 409),
+    PERMISSION_DENIED(40005, "操作被权限策略拒绝", 403),
+
+    MODEL_NOT_CONFIGURED(50003, "尚未配置可用模型", 412),
+    MODEL_KEY_INVALID(50004, "模型密钥解密失败，请重新填写 API Key", 500),
 
     AGENT_UNAVAILABLE(50001, "Agent 服务不可用", 502),
     AGENT_STREAM_ERROR(50002, "Agent 流式输出异常", 502),

@@ -72,6 +72,22 @@ public class RunChannel {
         }
     }
 
+    /**
+     * 只改状态、不关闭通道。
+     *
+     * <p>审批挂起时用：图已经停下，但这次 run 没结束——SSE 订阅者要继续挂着等
+     * 审批恢复后的 token，所以通道保持打开，只把状态位切成 WAITING_APPROVAL。</p>
+     */
+    public void setStatus(String status) {
+        lock.lock();
+        try {
+            this.status = status;
+            changed.signalAll();
+        } finally {
+            lock.unlock();
+        }
+    }
+
     public long lastSeq() {
         lock.lock();
         try {

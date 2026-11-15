@@ -5,19 +5,22 @@ import com.aida.common.ErrorCode;
 import com.aida.common.Result;
 import com.aida.common.softdelete.SoftDeleteService;
 import com.aida.common.softdelete.SoftDeleteTable;
+import com.aida.run.service.RunService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
  * run 管理接口。
  *
- * <p>M0 只提供"删除一次 run 记录"，用于验证软删链路；M1 的会话消息删除复用
- * 同一套 {@link SoftDeleteService}，不重复实现。</p>
+ * <p>M0 只提供"删除一次 run 记录"，用于验证软删链路；M1 增加取消。
+ * 会话消息删除复用同一套 {@link SoftDeleteService}，不重复实现。</p>
  */
 @Tag(name = "Run 管理")
 @RestController
@@ -25,9 +28,24 @@ import org.springframework.web.bind.annotation.RestController;
 public class RunController {
 
     private final SoftDeleteService softDeleteService;
+    private final RunService runService;
 
-    public RunController(SoftDeleteService softDeleteService) {
+    public RunController(SoftDeleteService softDeleteService, RunService runService) {
         this.softDeleteService = softDeleteService;
+        this.runService = runService;
+    }
+
+    @Operation(summary = "run 快照（状态 + 事件游标）")
+    @GetMapping("/{runId}")
+    public Result<RunService.RunSnapshot> snapshot(@PathVariable String runId) {
+        return Result.ok(runService.snapshot(runId));
+    }
+
+    @Operation(summary = "取消 run")
+    @PostMapping("/{runId}/cancel")
+    public Result<RunCancelResponse> cancel(@PathVariable String runId) {
+        boolean cancelled = runService.cancel(runId);
+        return Result.ok(new RunCancelResponse(runId, cancelled));
     }
 
     /**
@@ -47,5 +65,8 @@ public class RunController {
     }
 
     public record RunDeleteResponse(String runId, boolean softDeleted, int affectedRows) {
+    }
+
+    public record RunCancelResponse(String runId, boolean cancelled) {
     }
 }

@@ -19,6 +19,12 @@ pnpm-debug.log*
 # ---- Python ----
 agent/.venv/
 agent/uv.lock
+# pip / pytest 在仓库内留下的临时目录
+agent/pip-unpack-*/
+agent/pytest-of-*/
+# pip / pytest 在仓库内留下的临时目录
+agent/pip-unpack-*/
+agent/pytest-of-*/
 __pycache__/
 *.py[cod]
 .pytest_cache/
@@ -35,14 +41,16 @@ Thumbs.db
 .workbuddy/
 
 # ---- 运行时产物 ----
+# agent 的落盘工具结果 / 转录（AIDA_AGENT_DATA_DIR）
+**/.aida-agent/
 logs/
 *.log
 hs_err_pid*.log
+replay_pid*.log
 .tmp/
 
 # ---- 文档 ----
 docs/
 
-# ---- 本地运维脚本（含口令读取逻辑，不入库）----
-scripts/db-grants.ps1
-scripts/db-grants.sh
+# ---- 本地运维/调试脚本（含口令读取、机器相关的启动器，不入库）----
+scripts/

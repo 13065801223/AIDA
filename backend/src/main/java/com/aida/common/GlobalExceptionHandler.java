@@ -1,6 +1,9 @@
 package com.aida.common;
 
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.ConstraintViolationException;
+import org.apache.catalina.connector.ClientAbortException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -11,6 +14,7 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 
 import java.util.stream.Collectors;
 
@@ -55,8 +59,32 @@ public class GlobalExceptionHandler {
                 .body(Result.fail(ErrorCode.BAD_REQUEST, ex.getMessage()));
     }
 
+    /**
+     * 客户端在 SSE/异步响应中途断开（刷新页面、关标签、切网络）。
+     *
+     * <p>这不是服务端错误：连接已经不可写，任何响应体都送不出去。这里**必须**返回 null，
+     * 让 Spring 直接结束处理——否则会走到兜底 handler，试图往
+     * {@code text/event-stream} 响应里写 JSON {@code Result}，抛出
+     * {@code HttpMessageNotWritableException} 再刷一条 WARN。</p>
+     */
+    @ExceptionHandler({AsyncRequestNotUsableException.class, ClientAbortException.class})
+    public ResponseEntity<Result<Void>> handleClientAbort(Exception ex,
+                                                          HttpServletRequest request,
+                                                          HttpServletResponse response) {
+        log.debug("客户端已断开，忽略本次写入失败：{} {}", request.getMethod(), request.getRequestURI());
+        return null;
+    }
+
     @ExceptionHandler(Exception.class)
-    public ResponseEntity<Result<Void>> handleUnexpected(Exception ex) {
+    public ResponseEntity<Result<Void>> handleUnexpected(Exception ex,
+                                                         HttpServletRequest request,
+                                                         HttpServletResponse response) {
+        // 响应已提交（SSE 已开始推流）时无路可退：写不进去，也不能再改状态码
+        if (response.isCommitted()) {
+            log.warn("响应已提交，无法回写错误体：{} {} err={}",
+                    request.getMethod(), request.getRequestURI(), ex.toString());
+            return null;
+        }
         log.error("unexpected error", ex);
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                 .body(Result.fail(ErrorCode.SYSTEM_ERROR));

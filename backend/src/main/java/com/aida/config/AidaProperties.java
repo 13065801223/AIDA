@@ -22,6 +22,9 @@ public class AidaProperties {
     /** 前端默认请求超时，随 /system/config 下发。 */
     private long requestTimeoutMs = 30_000L;
 
+    /** 本地数据目录（密钥文件、会话转录、桌面版 SQLite 都落这里）。 */
+    private String dataDir;
+
     /** 功能开关全部走配置，不在代码里写死。 */
     private Map<String, Boolean> features = new LinkedHashMap<>();
 
@@ -31,6 +34,8 @@ public class AidaProperties {
     private Echo echo = new Echo();
     private Infra infra = new Infra();
     private Retention retention = new Retention();
+    private Approval approval = new Approval();
+    private Run run = new Run();
 
     @Data
     public static class Agent {
@@ -40,6 +45,8 @@ public class AidaProperties {
         private String internalToken;
         /** 内部 SSE 回显路径。 */
         private String echoPath = "/internal/v1/echo/stream";
+        /** 内部 run 入口前缀（resume/cancel 在其后拼接）。 */
+        private String runPath = "/internal/v1/runs";
         /** agent 健康检查路径。 */
         private String healthPath = "/health";
         /** 单次 run 的最长等待时间。 */
@@ -54,8 +61,34 @@ public class AidaProperties {
         private String issuer = "aida";
         /** 前端独立端口时的跨域白名单，逗号分隔；留空表示不开跨域。 */
         private String corsAllowedOrigins;
-        /** M0 临时放开 echo 两个接口，M1 接会话后必须置 false。 */
+        /** M0 临时放开 echo 两个接口；M1 起由 chat 路由承担，保持开关只为兼容。 */
         private boolean echoPermitAll = true;
+        /** 模型 API Key 的加密主密钥（base64 / hex / 任意口令派生），服务器部署用。 */
+        private String masterKey;
+        /** 主密钥文件路径；为空时用 {@code ${aida.data-dir}/master.key}。 */
+        private String masterKeyFile;
+    }
+
+    @Data
+    public static class Approval {
+        /** 审批单有效期（秒），与 agent 侧 AIDA_AGENT_APPROVAL_TTL_SEC 必须一致。 */
+        private int ttlSec = 120;
+    }
+
+    @Data
+    public static class Run {
+        /** 单轮步数上限，同时决定 agent 的 recursion_limit = maxSteps * 3。 */
+        private int maxSteps = 30;
+        /** 单轮超时（秒）。 */
+        private int timeoutSec = 600;
+        /** 心跳间隔（毫秒）：后端每隔这么久给活跃 run 续一次心跳。 */
+        private long heartbeatMs = 15_000L;
+        /** 判定为僵死 run 的心跳超时（秒）。 */
+        private int staleSec = 90;
+        /** 单条会话同时只允许一个 run（任务卡 §验收 5）。 */
+        private boolean sessionLockEnabled = true;
+        /** run_event 合并写入窗口（毫秒）。 */
+        private long eventFlushMs = 200;
     }
 
     @Data

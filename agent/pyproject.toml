@@ -1,7 +1,7 @@
 [project]
 name = "aida-agent"
-version = "0.1.0"
-description = "AIDA agent runtime (M0 skeleton: health + internal SSE echo)"
+version = "0.2.0"
+description = "AIDA agent runtime (LangGraph graph + local tools + approval interrupts)"
 readme = "README.md"
 requires-python = ">=3.11,<3.12"
 dependencies = [
@@ -9,9 +9,22 @@ dependencies = [
     "uvicorn[standard]>=0.30,<1.0",
     "pydantic>=2.8,<3.0",
     "pydantic-settings>=2.4,<3.0",
+    # M1：图编排 + OpenAI 兼容客户端
+    #   langgraph 提供 StateGraph / interrupt / checkpointer 抽象；
+    #   langchain-openai 统一 OpenAI 兼容端点（不引 Anthropic）。
+    #   体积影响：连同 langchain-core 约 +50MB venv（含 tiktoken 的 wasm 数据）。
+    "langgraph>=1.2,<2.0",
+    "langchain-core>=1.8,<2.0",
+    "langchain-openai>=1.8,<2.0",
+    # checkpoint：dev/server 用 Redis（自研纯 KV saver，见 store/redis_saver.py）
+    "redis>=6.0,<7.0",
 ]
 
 [project.optional-dependencies]
+# 桌面版（desktop profile）用 SQLite 做 checkpoint：单写者、agent 独占
+desktop = [
+    "langgraph-checkpoint-sqlite>=3.1,<4.0",
+]
 dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.24",
@@ -27,4 +40,5 @@ packages = ["aida_agent"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]

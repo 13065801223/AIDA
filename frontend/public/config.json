@@ -4,7 +4,7 @@
   "requestTimeout": 30000,
   "features": {
     "echo": true,
-    "chat": false,
+    "chat": true,
     "knowledge": false,
     "schedule": false,
     "license": false

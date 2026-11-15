@@ -31,6 +31,11 @@ public class RunChannelRegistry {
         return channels.get(runId);
     }
 
+    /** 活跃通道快照（心跳任务用：只给还没结束的 run 续心跳）。 */
+    public java.util.Collection<RunChannel> active() {
+        return channels.values();
+    }
+
     @Scheduled(fixedDelay = 5L * 60 * 1000, initialDelay = 5L * 60 * 1000)
     public void evictExpired() {
         long now = System.currentTimeMillis();

@@ -32,6 +32,8 @@ public class AgentRunEntity {
     private String errorMsg;
     private LocalDateTime startedAt;
     private LocalDateTime endedAt;
+    /** 最近心跳：后端重启时据此识别"僵死的 RUNNING"（V3 新增列）。 */
+    private LocalDateTime heartbeatAt;
     private String traceId;
     /** 建行时间。DDL 里是 NOT NULL 且不依赖数据库默认值，双方言都必须由应用赋值。 */
     private LocalDateTime createdAt;

@@ -1,15 +1,21 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { fetchHealth } from '@/api/system'
-import EchoView from '@/views/EchoView.vue'
+import { useAuthStore } from '@/auth/store'
 import { useConfigStore } from '@/stores/config'
 
 const configStore = useConfigStore()
+const auth = useAuthStore()
+const route = useRoute()
+const router = useRouter()
 
 const online = ref(false)
 const version = ref('')
 let timer: number | undefined
+
+const onLoginPage = computed(() => route.name === 'login')
 
 async function checkHealth() {
   try {
@@ -20,6 +26,11 @@ async function checkHealth() {
     online.value = false
     version.value = ''
   }
+}
+
+async function logout() {
+  auth.logout()
+  await router.replace({ name: 'login' })
 }
 
 onMounted(async () => {
@@ -38,25 +49,98 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main class="aida-page">
-    <header class="aida-header">
-      <div>
-        <h1 class="aida-header__title">{{ configStore.appName }} · M0 链路验证</h1>
-        <p class="aida-header__subtitle">浏览器 → Spring Boot → Python → SSE 逐字回显</p>
+  <div class="app">
+    <header v-if="!onLoginPage" class="app__bar">
+      <div class="app__brand">
+        <span class="app__logo">AIDA</span>
+        <nav class="app__nav">
+          <RouterLink to="/chat" class="app__link">聊天</RouterLink>
+          <RouterLink to="/settings" class="app__link">模型设置</RouterLink>
+          <RouterLink to="/echo" class="app__link app__link--muted">链路自检</RouterLink>
+        </nav>
       </div>
-      <div class="aida-meta">
-        <el-tag :type="online ? 'success' : 'danger'" effect="light" round>
+      <div class="app__meta">
+        <el-tag :type="online ? 'success' : 'danger'" effect="light" round size="small">
           {{ online ? '后端在线' : '后端离线' }}
         </el-tag>
-        <el-tag v-if="version" type="info" effect="plain" round>{{ version }}</el-tag>
+        <el-tag v-if="version" type="info" effect="plain" round size="small">{{ version }}</el-tag>
+        <span class="app__user">{{ auth.displayName }}</span>
+        <el-button text size="small" @click="logout">退出</el-button>
       </div>
     </header>
 
-    <EchoView />
-
-    <footer class="aida-footer">
-      <div>apiBase：{{ configStore.apiBase || '（空）' }} · 配置来源：{{ configStore.source }}</div>
-      <div>改 public/config.json 里的 apiBase 后刷新页面即可生效，无需重新构建。</div>
-    </footer>
-  </main>
+    <main class="app__body">
+      <RouterView />
+    </main>
+  </div>
 </template>
+
+<style scoped>
+.app {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.app__bar {
+  flex: 0 0 52px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 20px;
+  background: #fff;
+  border-bottom: 1px solid #e5e7eb;
+}
+
+.app__brand {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+
+.app__logo {
+  font-weight: 700;
+  letter-spacing: 2px;
+  color: #312e81;
+}
+
+.app__nav {
+  display: flex;
+  gap: 14px;
+}
+
+.app__link {
+  font-size: 13px;
+  color: #4b5563;
+  text-decoration: none;
+  padding: 4px 2px;
+  border-bottom: 2px solid transparent;
+}
+
+.app__link.router-link-active {
+  color: #4338ca;
+  border-bottom-color: #4338ca;
+}
+
+.app__link--muted {
+  color: #9ca3af;
+}
+
+.app__meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.app__user {
+  font-size: 12px;
+  color: #6b7280;
+}
+
+.app__body {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+</style>

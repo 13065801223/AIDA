@@ -3,7 +3,9 @@ package com.aida.config;
 import com.aida.auth.JwtAuthenticationFilter;
 import com.aida.common.ErrorCode;
 import com.aida.common.Result;
+import com.aida.internal.InternalAuthFilter;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -51,12 +53,14 @@ public class SecurityConfig {
 
     private final AidaProperties props;
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
+    private final InternalAuthFilter internalAuthFilter;
     private final ObjectMapper objectMapper;
 
     public SecurityConfig(AidaProperties props, JwtAuthenticationFilter jwtAuthenticationFilter,
-                          ObjectMapper objectMapper) {
+                          InternalAuthFilter internalAuthFilter, ObjectMapper objectMapper) {
         this.props = props;
         this.jwtAuthenticationFilter = jwtAuthenticationFilter;
+        this.internalAuthFilter = internalAuthFilter;
         this.objectMapper = objectMapper;
     }
 
@@ -75,7 +79,14 @@ public class SecurityConfig {
                 .httpBasic(AbstractHttpConfigurer::disable)
                 .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> {
+                    // SSE 用的是 Servlet 异步：请求结束时容器会用 ASYNC 派发再回到过滤器链，
+                    // 此时安全上下文已经结束，若不单独放行会抛 AccessDenied——而响应体
+                    // 早已提交，客户端只看到"连接被对端关闭"。鉴权已经在最初的 REQUEST
+                    // 派发时做过了，ASYNC 只是把同一份响应收尾。
+                    auth.dispatcherTypeMatchers(DispatcherType.ASYNC).permitAll();
                     auth.requestMatchers(PUBLIC_PATHS).permitAll();
+                    // /internal/** 不走用户 JWT：由 InternalAuthFilter 用内部令牌 + 回环来源校验
+                    auth.requestMatchers("/internal/**").permitAll();
                     if (props.getSecurity().isEchoPermitAll()) {
                         // M0 骨架专用：仅放开 SSE 回显两个接口
                         auth.requestMatchers(HttpMethod.POST, "/api/v1/echo").permitAll();
@@ -88,6 +99,8 @@ public class SecurityConfig {
                                 writeError(response, ErrorCode.UNAUTHORIZED))
                         .accessDeniedHandler((request, response, e) ->
                                 writeError(response, ErrorCode.FORBIDDEN)))
+                // 内部令牌过滤器要在 JWT 之前：内部调用没有用户令牌，先判它再判用户
+                .addFilterBefore(internalAuthFilter, UsernamePasswordAuthenticationFilter.class)
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
         return http.build();
     }

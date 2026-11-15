@@ -4,6 +4,7 @@ import com.aida.common.BizException;
 import com.aida.common.ErrorCode;
 import com.aida.common.TraceIdHolder;
 import com.aida.config.AidaProperties;
+import com.aida.internal.LocalEndpoint;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -17,7 +18,6 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Iterator;
-import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
@@ -25,7 +25,12 @@ import java.util.stream.Stream;
 /**
  * backend → agent 的内部客户端：只走 REST + SSE，凭证用 X-Internal-Token（SPEC §5.3）。
  *
- * <p>M0 只有一个 echo 流式接口，用来证明"Spring Boot → Python → SSE"这条链路真的通了。</p>
+ * <p>每次请求都带两个内部头：</p>
+ * <ul>
+ *   <li>{@code X-Internal-Token}：唯一信任来源；</li>
+ *   <li>{@code X-AIDA-Callback-Base}：告诉 agent「回来找我判定权限」的地址，
+ *       agent 只接受回环地址（防 SSRF）。</li>
+ * </ul>
  */
 @Component
 public class AgentClient {
@@ -33,42 +38,90 @@ public class AgentClient {
     private static final Logger log = LoggerFactory.getLogger(AgentClient.class);
 
     private static final String HEADER_INTERNAL_TOKEN = "X-Internal-Token";
+    private static final String HEADER_CALLBACK_BASE = "X-AIDA-Callback-Base";
 
     private final AidaProperties props;
     private final ObjectMapper objectMapper;
+    private final LocalEndpoint localEndpoint;
     private final HttpClient httpClient;
 
-    public AgentClient(AidaProperties props, ObjectMapper objectMapper) {
+    public AgentClient(AidaProperties props, ObjectMapper objectMapper, LocalEndpoint localEndpoint) {
         this.props = props;
         this.objectMapper = objectMapper;
+        this.localEndpoint = localEndpoint;
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(5))
                 .version(HttpClient.Version.HTTP_1_1)
                 .build();
     }
 
-    /**
-     * 调用 agent 的回显流，逐条回调事件；调用方负责把事件转发出去。
-     */
+    // ------------------------------------------------------------------ 对外
+
+    /** M0 回显流（保留，作为链路自检手段）。 */
     public void streamEcho(String runId, String text, String traceId, Consumer<AgentEvent> consumer) {
-        URI uri = URI.create(trimTrailingSlash(props.getAgent().getBaseUrl()) + props.getAgent().getEchoPath());
+        stream(trimTrailingSlash(baseUrl()) + props.getAgent().getEchoPath(),
+                encode(Map.of("runId", runId, "text", text)), traceId, consumer);
+    }
 
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("runId", runId);
-        body.put("text", text);
+    public void startRun(Map<String, Object> body, String traceId, Consumer<AgentEvent> consumer) {
+        stream(trimTrailingSlash(baseUrl()) + props.getAgent().getRunPath(), encode(body), traceId, consumer);
+    }
 
-        String json;
+    /** 首跑与审批恢复走的是同一个流式解析，只是路径不同。 */
+    public void startOrResume(boolean resumed, String runId, Map<String, Object> body,
+                              String traceId, Consumer<AgentEvent> consumer) {
+        if (resumed) {
+            resumeRun(runId, body, traceId, consumer);
+        } else {
+            startRun(body, traceId, consumer);
+        }
+    }
+
+    public void resumeRun(String runId, Map<String, Object> body, String traceId, Consumer<AgentEvent> consumer) {
+        String path = trimTrailingSlash(baseUrl()) + props.getAgent().getRunPath()
+                + "/" + runId + "/resume";
+        stream(path, encode(body), traceId, consumer);
+    }
+
+    /** 取消是尽力而为：agent 不在线时忽略。 */
+    public void cancelRun(String runId) {
+        String path = trimTrailingSlash(baseUrl()) + props.getAgent().getRunPath() + "/" + runId + "/cancel";
+        HttpRequest request = HttpRequest.newBuilder(URI.create(path))
+                .timeout(Duration.ofSeconds(5))
+                .header(HEADER_INTERNAL_TOKEN, props.getAgent().getInternalToken())
+                .header(HEADER_CALLBACK_BASE, localEndpoint.baseUrl())
+                .POST(HttpRequest.BodyPublishers.noBody())
+                .build();
         try {
-            json = objectMapper.writeValueAsString(body);
+            httpClient.send(request, HttpResponse.BodyHandlers.discarding());
+        } catch (IOException ex) {
+            log.warn("取消 run 失败（agent 不可达）：runId={} err={}", runId, ex.toString());
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    // ------------------------------------------------------------------ 内部
+
+    private String baseUrl() {
+        return props.getAgent().getBaseUrl();
+    }
+
+    private String encode(Map<String, Object> body) {
+        try {
+            return objectMapper.writeValueAsString(body);
         } catch (Exception ex) {
             throw new BizException(ErrorCode.SYSTEM_ERROR, "请求体序列化失败");
         }
+    }
 
-        HttpRequest request = HttpRequest.newBuilder(uri)
+    private void stream(String url, String json, String traceId, Consumer<AgentEvent> consumer) {
+        HttpRequest request = HttpRequest.newBuilder(URI.create(url))
                 .timeout(Duration.ofSeconds(props.getAgent().getTimeoutSec()))
                 .header("Content-Type", "application/json")
                 .header("Accept", "text/event-stream")
                 .header(HEADER_INTERNAL_TOKEN, props.getAgent().getInternalToken())
+                .header(HEADER_CALLBACK_BASE, localEndpoint.baseUrl())
                 .header(TraceIdHolder.HEADER, traceId == null ? "" : traceId)
                 .POST(HttpRequest.BodyPublishers.ofString(json, StandardCharsets.UTF_8))
                 .build();
@@ -136,7 +189,7 @@ public class AgentClient {
                     data.append(value);
                 }
                 default -> {
-                    // retry 等字段 M0 不需要
+                    // retry 等字段 M1 不需要
                 }
             }
         }

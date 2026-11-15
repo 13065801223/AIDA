@@ -1,13 +1,17 @@
 """运行期配置：全部来自环境变量 / .env，代码里不写任何地址、端口、密钥。
 
-环境变量前缀 `AIDA_AGENT_`，读取顺序：
+环境变量前缀 ``AIDA_AGENT_``，读取顺序：
 1. 真实环境变量
-2. 仓库根 `.env`（开发时从 agent/ 启动，路径 ../.env）
-3. agent/.env（可选，本地覆盖）
+2. 仓库根 ``.env``（开发时从 agent/ 启动，路径 ../.env）
+3. ``agent/.env``（可选，本地覆盖）
+
+Redis 连接参数刻意复用后端那套 ``AIDA_REDIS_*``（见 ``redis_*`` 字段的
+``validation_alias``）：checkpoint 与后端共用同一个实例，不让运维维护两份口令。
 """
 
 from __future__ import annotations
 
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -20,7 +24,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "aida-agent"
-    version: str = "0.1.0-m0"
+    version: str = "0.2.0-m1"
 
     # 监听地址与端口：必须由 AIDA_AGENT_HOST / AIDA_AGENT_PORT 下发。
     # 这是唯一对外暴露面（且必须是回环），所以不提供代码内默认值，缺配置直接拒绝启动。
@@ -32,10 +36,86 @@ class Settings(BaseSettings):
 
     log_level: str = "INFO"
 
+    # ---------------------------------------------------------------- M0 回显
     # 回显节奏：每字符间隔（毫秒）
     echo_char_delay_ms: int = 100
     # 回显文本（M0 固定 pong，用于验证链路）
     echo_text: str = "pong"
+
+    # ---------------------------------------------------------------- 运行限制
+    # 单轮最多多少步（一次 LLM 调用算 1 步），recursion_limit = max_steps * 3
+    max_steps: int = 30
+    # 单轮最长墙钟时间
+    run_timeout_sec: int = 600
+
+    # ---------------------------------------------------------------- 工具
+    # 相对路径的基准目录；留空 = 当前用户主目录。
+    # 不是"环境硬编码"：给桌面版安装器与单测一个可注入的根，避免测试写到真实主目录。
+    workspace_root: str = ""
+    # bash 超时（秒），超时杀进程树
+    bash_timeout_sec: int = 120
+    # 回给模型的单条工具结果上限（字符）
+    model_preview_chars: int = 8000
+    # 超过该字符数的工具结果先落盘，只回预览（压缩第一层）
+    persist_threshold: int = 20000
+    # 单文件读取上限（字节），超限提示用 offset/limit 分段
+    max_read_bytes: int = 2_000_000
+
+    # ---------------------------------------------------------------- 上下文压缩
+    # 模型窗口（token），配置化而非按模型写死
+    context_window_tokens: int = 65536
+    # 触发压缩的占用比例
+    compact_threshold: float = 0.7
+    # 微压缩保留最近 N 条工具结果不动
+    keep_recent_tool_results: int = 2
+    # 归档/落盘目录（相对 AIDA_AGENT_DATA_DIR）
+    data_dir: str = ".aida-agent"
+
+    # ---------------------------------------------------------------- 审批
+    # 审批单有效期（秒），与 Java 侧的 aida.approval.ttl-sec 必须一致
+    approval_ttl_sec: int = 120
+
+    # ---------------------------------------------------------------- 后端回调
+    # Java 侧内部地址（决策、审计的权威方）。默认留空：正常运行由 backend 在
+    # 每次 run 请求里用 X-AIDA-Callback-Base 头下发，agent 只接受回环地址；
+    # 只有脱离 backend 单独调试时才需要在环境里显式配一个。
+    backend_base_url: str = ""
+    # agent -> backend 的内部凭证，缺省复用 internal_token
+    backend_internal_token: str = ""
+    # 工具判定请求路径
+    decision_path: str = "/internal/v1/tool-decisions"
+    # 判定请求超时（秒），超时按 DENY 处理（fail-closed）
+    decision_timeout_sec: int = 10
+
+    # ---------------------------------------------------------------- Checkpointer
+    # redis（dev/server）| sqlite（desktop）| memory（单测）
+    checkpoint_backend: str = "redis"
+    checkpoint_prefix: str = "aida:ckpt"
+    # 单测/桌面版用；为空时 deri于 data_dir
+    checkpoint_sqlite_path: str = ""
+    # checkpoint 保留时长（秒），0 表示不设 TTL
+    checkpoint_ttl_sec: int = 604800
+
+    # Redis 连接：与后端共用 AIDA_REDIS_*，也允许 AIDA_AGENT_REDIS_* 覆盖
+    redis_host: str = Field(default="", validation_alias=AliasChoices("AIDA_AGENT_REDIS_HOST", "AIDA_REDIS_HOST"))
+    redis_port: int = Field(default=6379, validation_alias=AliasChoices("AIDA_AGENT_REDIS_PORT", "AIDA_REDIS_PORT"))
+    redis_password: str = Field(default="", validation_alias=AliasChoices("AIDA_AGENT_REDIS_PASSWORD", "AIDA_REDIS_PASSWORD"))
+    redis_db: int = 0
+
+    # ---------------------------------------------------------------- 模型兜底
+    # 正常由 backend 每次 run 下发（model_provider 表）；这组只给 scripts/ 下的
+    # 联通性自测脚本用，缺省为空 = 不允许在无下发的情况下跑真实模型。
+    llm_base_url: str = ""
+    llm_api_key: str = ""
+    llm_model: str = ""
+    llm_temperature: float = 0.3
+    llm_max_tokens: int = 0
+    # 单次 LLM 请求超时（秒）
+    llm_timeout_sec: int = 120
+
+    @property
+    def backend_token(self) -> str:
+        return self.backend_internal_token or self.internal_token
 
 
 settings = Settings()

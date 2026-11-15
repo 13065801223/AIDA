@@ -156,9 +156,9 @@ public class EchoService {
             Thread.currentThread().interrupt();
             emitter.complete();
         } catch (Exception ex) {
-            // 绝大多数是客户端主动断开
-            log.debug("SSE 连接结束：runId={}, reason={}", channel.runId(), ex.getMessage());
-            emitter.completeWithError(ex);
+            // 绝大多数是客户端主动断开：只记 debug，不要 completeWithError（会再抛回容器）
+            log.debug("SSE 连接结束：runId={}, reason={}", channel.runId(), ex.toString());
+            emitter.complete();
         } finally {
             TraceIdHolder.clear();
         }
@@ -172,7 +172,9 @@ public class EchoService {
             }
             emitter.complete();
         } catch (Exception ex) {
-            emitter.completeWithError(ex);
+            // 补发时断开：同上，安静收尾
+            log.debug("补发连接已断开：reason={}", ex.toString());
+            emitter.complete();
         } finally {
             TraceIdHolder.clear();
         }

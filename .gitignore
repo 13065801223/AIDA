@@ -39,3 +39,10 @@ logs/
 *.log
 hs_err_pid*.log
 .tmp/
+
+# ---- 文档 ----
+docs/
+
+# ---- 本地运维脚本（含口令读取逻辑，不入库）----
+scripts/db-grants.ps1
+scripts/db-grants.sh

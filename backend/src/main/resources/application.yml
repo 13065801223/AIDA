@@ -58,6 +58,10 @@ spring:
     validate-on-migrate: true
     locations: classpath:db/migration/${AIDA_DB_DIALECT:mysql}
     table: flyway_schema_history
+    # 账号分离（ADR-0002）：迁移用 DDL 账号，应用账号不带 DDL/DELETE。
+    # 未配置时回退到数据源账号，保证「拉下来就能跑」；生产必须显式配置。
+    user: ${AIDA_DB_MIGRATOR_USER:${spring.datasource.username}}
+    password: ${AIDA_DB_MIGRATOR_PASSWORD:${spring.datasource.password}}
 
 mybatis-plus:
   mapper-locations: classpath*:mapper/**/*.xml
@@ -70,6 +74,11 @@ mybatis-plus:
       # 主键由应用层生成 ULID 字符串，禁止数据库自增
       id-type: input
       table-underline: true
+      # 逻辑删除全局约定（SPEC §6.1 + ADR-0002）：查询自动追加 del_status=0，
+      # 实体的 delStatus 字段上另有 @TableLogic 做双保险。
+      logic-delete-field: delStatus
+      logic-delete-value: 1
+      logic-not-delete-value: 0
 
 management:
   endpoints:
@@ -126,6 +135,10 @@ aida:
     heartbeat-sec: ${AIDA_ECHO_HEARTBEAT_SEC:15}
     stream-timeout-ms: ${AIDA_SSE_TIMEOUT_MS:600000}
     text: ${AIDA_ECHO_TEXT:pong}
+  retention:
+    # run_event 是唯一允许物理清理的证据表（ADR-0002 白名单）
+    run-event-days: ${AIDA_RUN_EVENT_RETENTION_DAYS:30}
+    run-event-cleanup-cron: "${AIDA_RUN_EVENT_CLEANUP_CRON:0 30 3 * * *}"
   infra:
     probe:
       enabled: ${AIDA_INFRA_PROBE_ENABLED:true}

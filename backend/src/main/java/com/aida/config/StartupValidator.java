@@ -4,6 +4,7 @@ import com.aida.common.ErrorCode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.InitializingBean;
+import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
@@ -20,9 +21,11 @@ public class StartupValidator implements InitializingBean {
     private static final Logger log = LoggerFactory.getLogger(StartupValidator.class);
 
     private final AidaProperties props;
+    private final Environment environment;
 
-    public StartupValidator(AidaProperties props) {
+    public StartupValidator(AidaProperties props, Environment environment) {
         this.props = props;
+        this.environment = environment;
     }
 
     @Override
@@ -57,6 +60,14 @@ public class StartupValidator implements InitializingBean {
                 props.getSecurity().isEchoPermitAll(), props.getInfra().getProbe().isEnabled());
         if (props.getSecurity().isEchoPermitAll()) {
             log.warn("aida.security.echo-permit-all=true：/api/v1/echo/** 当前免鉴权，仅限 M0 骨架，M1 必须关闭");
+        }
+
+        // 账号分离的可观测证据（ADR-0002）：迁移账号与应用账号必须不同
+        String appUser = environment.getProperty("spring.datasource.username", "<unset>");
+        String flywayUser = environment.getProperty("spring.flyway.user", appUser);
+        log.info("数据库账号：迁移(Flyway)={}，应用(Datasource)={}", flywayUser, appUser);
+        if (flywayUser.equals(appUser)) {
+            log.warn("迁移账号与应用账号相同：应用账号将拥有 DDL 权限，生产环境请配置 AIDA_DB_MIGRATOR_*");
         }
     }
 }

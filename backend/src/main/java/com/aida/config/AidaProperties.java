@@ -30,6 +30,7 @@ public class AidaProperties {
     private Auth auth = new Auth();
     private Echo echo = new Echo();
     private Infra infra = new Infra();
+    private Retention retention = new Retention();
 
     @Data
     public static class Agent {
@@ -95,5 +96,16 @@ public class AidaProperties {
             private String minioUrl;
             private int timeoutMs = 2000;
         }
+    }
+
+    /**
+     * 数据保留策略。run_event 是唯一允许物理清理的表（ADR-0002）。
+     */
+    @Data
+    public static class Retention {
+        /** 事件保留天数，<= 0 表示不清理。 */
+        private int runEventDays = 30;
+        /** 清理任务 cron，默认每天 03:30。 */
+        private String runEventCleanupCron = "0 30 3 * * *";
     }
 }

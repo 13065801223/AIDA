@@ -151,7 +151,7 @@ def gui_limitation() -> str:
         return ("当前进程是 Low 完整性级别，GUI 程序在里面画不出窗口。"
                 "最常见的原因是用了 .venv\\Scripts\\python.exe —— 那个文件是 venv 的"
                 "转发器 stub，在本机被降级成 Low（真正的基础解释器是 Medium）。"
-                "请改用 scripts\\start-agent.cmd 启动，它会自动换成基础解释器 + PYTHONPATH。")
+                "请改用仓库根目录的 start-agent.cmd 启动，它会自动换成基础解释器 + PYTHONPATH。")
     return ""
 
 
@@ -170,7 +170,7 @@ def describe() -> str:
 def launcher_hint() -> str:
     """给出"怎么重启才正常"的一句话，路径按仓库位置算，不写死。"""
     try:
-        script = Path(__file__).resolve().parents[2] / "scripts" / "start-agent.cmd"
+        script = Path(__file__).resolve().parents[2] / "start-agent.cmd"
     except IndexError:  # pragma: no cover - 目录结构异常时兜底
         return "请用普通 cmd 窗口重新启动 agent（不要用 IDE 的集成终端）。"
     return (f"按 Win+R，粘贴 {script} 回车（会自动检查 8000 端口是否被旧 agent 占用），"

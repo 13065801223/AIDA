@@ -21,9 +21,7 @@ agent/.venv/
 agent/uv.lock
 # pip / pytest 在仓库内留下的临时目录
 agent/pip-unpack-*/
-agent/pytest-of-*/
-# pip / pytest 在仓库内留下的临时目录
-agent/pip-unpack-*/
+agent/pip-build-*/
 agent/pytest-of-*/
 __pycache__/
 *.py[cod]

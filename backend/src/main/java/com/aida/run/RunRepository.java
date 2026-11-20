@@ -216,6 +216,17 @@ public class RunRepository {
         }
     }
 
+    /** 读 run 当前状态（内存通道已销毁时，快照接口靠它给出真实状态）。 */
+    public String findStatus(String runId) {
+        try {
+            AgentRunEntity entity = agentRunMapper.selectById(runId);
+            return entity == null ? null : entity.getStatus();
+        } catch (Exception ex) {
+            log.warn("查询 run 状态失败：runId={} err={}", runId, ex.toString());
+            return null;
+        }
+    }
+
     /** 审批恢复要知道 run 属于哪个会话（thread_id = sessionId）。 */
     public String findSessionId(String runId) {
         try {

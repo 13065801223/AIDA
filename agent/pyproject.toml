@@ -1,6 +1,6 @@
 [project]
 name = "aida-agent"
-version = "0.2.0"
+version = "0.3.0"
 description = "AIDA agent runtime (LangGraph graph + local tools + approval interrupts)"
 readme = "README.md"
 requires-python = ">=3.11,<3.12"
@@ -24,6 +24,12 @@ dependencies = [
 # 桌面版（desktop profile）用 SQLite 做 checkpoint：单写者、agent 独占
 desktop = [
     "langgraph-checkpoint-sqlite>=3.1,<4.0",
+]
+# M2 浏览器工具。做成 optional：不用浏览器的人不该为此下载 ~150MB 的 Chromium。
+# 安装方式：pip install -e .[browser] && python -m playwright install chromium
+# 体积影响：playwright wheel ≈ 40MB（venv），Chromium ≈ 150MB（用户数据目录下）。
+browser = [
+    "playwright>=1.48,<2.0",
 ]
 dev = [
     "pytest>=8.0",

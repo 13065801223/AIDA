@@ -5,124 +5,121 @@
 - 无论正常结束、超时还是进程退出，都必须**杀掉整棵进程树**，否则 cmd.exe 死了
   子进程仍在跑，下一次调用会撞端口/撞文件锁
 - 输出以字节捕获，再走 UTF-8 → GBK → 替换符解码（见 encoding.py）
+
+M2 起还承担"后台跑"：命令统一由 ``bg`` 模块启动（输出写文件，不用管道），
+前台只是"启动后等一段时间"：
+
+- ``run_in_background=true``：立刻返回任务号；
+- 前台超过 ``AIDA_AGENT_AUTO_BACKGROUND_SEC``（默认 30s）：不杀，转后台，
+  把任务号交给模型，让它用 ``bash_output`` 拉后续输出。
+
+后台任务不会被"超时"杀掉——超时语义只对前台生效；要停后台任务得显式结束进程。
 """
 
 from __future__ import annotations
 
-import atexit
-import os
-import signal
-import subprocess
-import threading
-
 from .. import config
-from .encoding import decode_bytes
-from .paths import home_dir
+from . import bg
 from .result import ERR_EXEC_FAILED, ERR_TIMEOUT, ToolResult
 
-_processes: set[subprocess.Popen] = set()
-_lock = threading.RLock()
 
-
-def _kill_tree(process: subprocess.Popen) -> None:
-    """杀掉进程及其所有子进程（Windows 用 taskkill /T，POSIX 用 killpg）。"""
-    if process.poll() is not None:
-        return
-    if os.name == "nt":
-        try:
-            subprocess.run(
-                ["taskkill", "/F", "/T", "/PID", str(process.pid)],
-                capture_output=True, timeout=10,
-            )
-        except (OSError, subprocess.SubprocessError):
-            pass
-        for stop in (process.terminate, process.kill):
-            if process.poll() is not None:
-                return
-            try:
-                stop()
-            except OSError:
-                return
-        return
-
-    try:
-        os.killpg(process.pid, signal.SIGTERM)
-        process.wait(timeout=0.5)
-    except (ProcessLookupError, OSError, subprocess.TimeoutExpired):
-        try:
-            os.killpg(process.pid, getattr(signal, "SIGKILL", signal.SIGTERM))
-        except (ProcessLookupError, OSError):
-            pass
-
-
-def _kill_all() -> None:
-    """进程退出时兜底清理，避免留下孤儿命令。"""
-    with _lock:
-        pending = list(_processes)
-    for process in pending:
-        _kill_tree(process)
-
-
-atexit.register(_kill_all)
-if os.name != "nt":
-    signal.signal(signal.SIGTERM, lambda *_: (_kill_all(), os._exit(143)))
-
-
-def run_bash(command: str) -> ToolResult:
+def run_bash(command: str, run_in_background: bool = False) -> ToolResult:
     if not isinstance(command, str) or not command.strip():
         return ToolResult.failure(ERR_EXEC_FAILED, "command 不能为空")
 
-    timeout = config.settings.bash_timeout_sec
-    process: subprocess.Popen | None = None
+    if bg.running_count() >= max(1, config.settings.bg_max_running):
+        return ToolResult.failure(
+            ERR_EXEC_FAILED,
+            f"后台任务已达上限（{config.settings.bg_max_running} 个）。"
+            "请先用 bash_output 确认已完成的任务，或等它们结束。",
+        )
+
     try:
-        kwargs = {} if os.name == "nt" else {"start_new_session": True}
-        process = subprocess.Popen(
-            command, shell=True, cwd=str(home_dir()),
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs,
-        )
-        with _lock:
-            _processes.add(process)
-
-        timed_out = False
-        try:
-            stdout, stderr = process.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            _kill_tree(process)
-            try:
-                stdout, stderr = process.communicate(timeout=5)
-            except subprocess.TimeoutExpired:
-                stdout, stderr = b"", b""
-
-        output = (decode_bytes(stdout) + decode_bytes(stderr)).strip()
-        exit_code = process.returncode
-
-        if timed_out:
-            tail = "\n已捕获输出：\n" + output if output else "\n无输出"
-            return ToolResult.failure(
-                ERR_TIMEOUT,
-                f"命令超时（{timeout}s），已强制结束进程树。{tail}",
-            )
-
-        limit = config.settings.model_preview_chars
-        truncated = len(output) > limit
-        body = output[:limit] if truncated else output
-        if truncated:
-            body += f"\n…[输出已截断，共 {len(output)} 字符]"
-        if exit_code not in (0, None):
-            body = f"命令退出码 {exit_code}\n{body or '(无输出)'}"
-            return ToolResult.failure(
-                ERR_EXEC_FAILED, body,
-                data={"exitCode": exit_code, "truncated": truncated},
-            )
-        return ToolResult.success(
-            body or "(无输出)", data={"exitCode": exit_code},
-            truncated=truncated, bytes_=len(output.encode("utf-8")),
-        )
+        task = bg.start(command)
     except OSError as exc:
-        return ToolResult.failure(ERR_EXEC_FAILED, f"无法执行命令：{type(exc).__name__}: {exc}")
-    finally:
-        if process is not None:
-            _kill_tree(process)
-            with _lock:
-                _processes.discard(process)
+        return ToolResult.failure(ERR_EXEC_FAILED, f"无法启动命令：{type(exc).__name__}: {exc}")
+
+    if run_in_background:
+        return _background_notice(task, "已按要求在后台启动")
+
+    timeout = max(1, config.settings.bash_timeout_sec)
+    auto_bg = max(0, config.settings.auto_background_sec)
+    wait_for = min(timeout, auto_bg) if auto_bg else timeout
+    finished = bg.wait(task, wait_for)
+
+    if not finished and auto_bg and auto_bg < timeout:
+        return _background_notice(
+            task, f"命令超过 {wait_for}s 仍在运行，已自动转入后台")
+
+    text, total, _ = bg.output(task.id, config.settings.model_preview_chars) or ("", 0, False)
+    if not finished:
+        bg.kill(task.id)
+        tail = f"\n已捕获输出：\n{text}" if text else "\n无输出"
+        return ToolResult.failure(
+            ERR_TIMEOUT,
+            f"命令超时（{timeout}s），已强制结束进程树。{tail}",
+        )
+
+    exit_code = task.exit_code
+    truncated = len(text) > config.settings.model_preview_chars
+    body = text
+    if truncated:
+        body += f"\n…[输出已截断，共 {total} 字符]"
+    if exit_code not in (0, None):
+        body = f"命令退出码 {exit_code}\n{body or '(无输出)'}"
+        return ToolResult.failure(
+            ERR_EXEC_FAILED, body,
+            data={"exitCode": exit_code, "truncated": truncated, "bgTaskId": task.id},
+        )
+    return ToolResult.success(
+        body or "(无输出)", data={"exitCode": exit_code, "bgTaskId": task.id},
+        truncated=truncated, bytes_=len(text.encode("utf-8")),
+    )
+
+
+def _background_notice(task: bg.BgTask, reason: str) -> ToolResult:
+    preview = (f"{reason}：任务号 {task.id}，命令 `{task.command}`。\n"
+               f"用 bash_output(task_id=\"{task.id}\") 拉取输出；"
+               f"需要看全部输出时用 offset 递增。不要重复启动同一条命令。")
+    return ToolResult.success(preview, data={
+        # mode 是给图节点看的：只有"新起的后台任务"才发 bg.start，
+        # bash_output 的结果里也带 status=RUNNING，不能拿 status 当判据
+        "mode": "background",
+        "bgTaskId": task.id, "status": task.status, "command": task.command,
+        "logPath": str(task.log_path),
+    })
+
+
+def read_output(task_id: str, max_chars: int = 0, offset: int = 0) -> ToolResult:
+    """``bash_output`` 的实现：按偏移量拉取后台任务输出。"""
+    if not isinstance(task_id, str) or not task_id.strip():
+        return ToolResult.failure(ERR_EXEC_FAILED, "task_id 不能为空")
+    result = bg.output(task_id.strip(), max_chars, offset)
+    if result is None:
+        known = ", ".join(item["id"] for item in bg.list_tasks()[:5]) or "(无)"
+        return ToolResult.failure(
+            ERR_EXEC_FAILED,
+            f"找不到后台任务 {task_id}。当前已知任务：{known}。"
+            "任务号只在 agent 进程存活期间有效。",
+        )
+    text, total, truncated = result
+    task = bg.get(task_id.strip())
+    status = task.status if task else "UNKNOWN"
+    exit_code = task.exit_code if task else None
+    duration = task.duration_ms() if task else 0
+    start = max(0, offset)
+    head = f"任务 {task_id}：{status}"
+    if exit_code is not None:
+        head += f"（退出码 {exit_code}）"
+    head += f"，已运行 {duration}ms，输出共 {total} 字符。"
+    if truncated:
+        head += f"\n本次返回第 {start}–{start + len(text)} 字符，还有后续（offset={start + len(text)}）。"
+    body_text = text.strip()
+    if not body_text and total > 0 and start >= total:
+        # offset 越过末尾：这不是"没有输出"，要明确告诉模型往回读
+        body_text = f"（已到输出末尾，共 {total} 字符；offset={start} 超出范围）"
+    body = f"{head}\n\n{body_text or '(暂无输出)'}"
+    return ToolResult.success(body, data={
+        "bgTaskId": task_id, "status": status, "exitCode": exit_code,
+        "totalChars": total, "offset": start, "truncated": truncated,
+    }, truncated=truncated)

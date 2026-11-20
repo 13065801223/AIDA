@@ -22,6 +22,7 @@ from ..config import settings
 from ..llm import build_chat_model, build_messages
 from ..llm.client import ModelSpec
 from ..tools import tool_schemas
+from .cancel import RunCancelled
 from .events import EventSink
 
 logger = logging.getLogger(__name__)
@@ -105,6 +106,7 @@ class RunExecutor:
                 "tool_results": [],
                 "policy": payload.get("policy") or {},
                 "limits": limits,
+                "todos": payload.get("todos") or [],
                 "error": None,
                 "usage": {},
                 "compacted": 0,
@@ -113,6 +115,8 @@ class RunExecutor:
             await self._drive(conf, input_state, sink, run_id, timeout_sec)
         except RunError as exc:
             self._emit_outcome(sink, run_id, "FAILED", error_code=exc.code, message=exc.message)
+        except RunCancelled:
+            self._emit_outcome(sink, run_id, "CANCELLED", message="run 已被取消")
         except asyncio.CancelledError:
             self._emit_outcome(sink, run_id, "CANCELLED", message="run 已被取消")
             raise
@@ -156,6 +160,8 @@ class RunExecutor:
             await self._drive(conf, Command(resume=answer), sink, run_id, timeout_sec)
         except RunError as exc:
             self._emit_outcome(sink, run_id, "FAILED", error_code=exc.code, message=exc.message)
+        except RunCancelled:
+            self._emit_outcome(sink, run_id, "CANCELLED", message="run 已被取消")
         except asyncio.CancelledError:
             self._emit_outcome(sink, run_id, "CANCELLED", message="run 已被取消")
             raise
@@ -241,8 +247,12 @@ class RunExecutor:
             self._emit_outcome(sink, run_id, "WAITING_APPROVAL", steps=steps, usage=usage)
             return
         if error:
+            limit_messages = {
+                "RUN_STEP_LIMIT": "步数超过上限，已停止",
+                "RUN_TOKEN_LIMIT": "token 用量超过上限，已停止",
+            }
             self._emit_outcome(sink, run_id, "FAILED", error_code=str(error),
-                               message="步数超过上限，已停止" if error == "RUN_STEP_LIMIT" else str(error))
+                               message=limit_messages.get(str(error), str(error)))
             return
         self._emit_outcome(sink, run_id, "COMPLETED", steps=steps, usage=usage)
 

@@ -34,6 +34,10 @@ public enum ErrorCode {
     RUN_BUSY(30004, "同一会话上一条消息还在执行，请等待完成", 409),
     RUN_STEP_LIMIT(30005, "步数超过上限", 409),
     RUN_INTERRUPTED(30006, "run 因服务重启被中断", 409),
+    RUN_TOKEN_LIMIT(30007, "token 用量超过上限", 409),
+    SCHEDULE_NOT_FOUND(30011, "定时任务不存在", 404),
+    SCHEDULE_CRON_INVALID(30012, "cron 表达式不合法", 400),
+    TASK_NOT_FOUND(30013, "后台任务不存在或已过期", 404),
 
     APPROVAL_NOT_FOUND(40001, "审批单不存在", 404),
     APPROVAL_EXPIRED(40002, "审批已超时，已自动拒绝", 409),

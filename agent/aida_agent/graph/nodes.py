@@ -20,7 +20,7 @@ import logging
 import time
 from typing import Any
 
-from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, SystemMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import interrupt
 
@@ -29,8 +29,9 @@ from ..config import settings
 from ..digest import input_digest
 from ..ids import ulid
 from ..policy import DENY, estimate_level, floor_deny
-from ..tools import execute_tool, has_tool
-from ..tools.result import ToolResult
+from ..tools import execute_tool, has_tool, is_state_tool, todo
+from ..tools.result import ERR_INVALID_ARGUMENT, ToolResult
+from . import cancel
 from .state import AidaState
 
 logger = logging.getLogger(__name__)
@@ -75,15 +76,41 @@ def _merge_usage(total: dict[str, int], chunk: Any) -> dict[str, int]:
 
 async def prepare(state: AidaState, config: RunnableConfig) -> dict:
     """载记忆 / 拼系统提示在进入图之前完成（见 llm.history），这里只做初始化。"""
+    await cancel.check(state.get("run_id", ""))
     return {
         "step": state.get("step") or 0,
         "pending_tool": None,
         "pending_queue": [],
         "tool_results": state.get("tool_results") or [],
+        "todos": state.get("todos") or [],
         "error": None,
         "usage": state.get("usage") or {},
         "compacted": state.get("compacted") or 0,
     }
+
+
+# --------------------------------------------------------------------- 清单注入
+
+def _with_todos(messages: list, todos: list[dict]) -> list:
+    """把清单做成一条**临时** system 消息插在系统提示之后。
+
+    不写进 ``messages``：清单是每一步都可能变的"当前状态"，存进历史会让
+    同一份清单反复出现，白烧上下文；而提示词需要它，所以每次调用现拼。
+    """
+    snippet = todo.render_for_prompt(todos)
+    if not snippet:
+        return messages
+    context = SystemMessage(content=snippet)
+    if messages and getattr(messages[0], "type", "") == "system":
+        return [messages[0], context, *messages[1:]]
+    return [context, *messages]
+
+
+def _usage_total(usage: dict) -> int:
+    total = usage.get("total_tokens")
+    if isinstance(total, int) and total > 0:
+        return total
+    return int(usage.get("input_tokens") or 0) + int(usage.get("output_tokens") or 0)
 
 
 # --------------------------------------------------------------------- agent
@@ -94,8 +121,20 @@ async def agent(state: AidaState, config: RunnableConfig) -> dict:
     sink = _sink(config)
     run_id = state.get("run_id", "")
 
+    # 取消只在这些边界生效：模型调用/工具执行中途无法打断，这是"最多再等一步"
+    await cancel.check(run_id)
+
+    # 三重预算里的 token 上限：超了就不再调模型，交给 token_guard 收尾
+    limits = state.get("limits") or {}
+    max_tokens = int(limits.get("maxTokens") or settings.max_tokens or 0)
+    if max_tokens > 0 and _usage_total(state.get("usage") or {}) >= max_tokens:
+        logger.warning("token 超限：run=%s used=%s max=%s",
+                       run_id, _usage_total(state.get("usage") or {}), max_tokens)
+        return {"error": "RUN_TOKEN_LIMIT"}
+
     # 便宜的三层压缩在每次调模型前跑，不产生额外模型调用
     messages = compaction.shrink_before_call(list(state["messages"]))
+    messages = _with_todos(messages, list(state.get("todos") or []))
 
     message_id = ulid()
     started = False
@@ -160,6 +199,7 @@ def _fallback_decision(call_id: str, name: str, args: dict, digest: str,
 async def route(state: AidaState, config: RunnableConfig) -> dict:
     conf = _conf(config)
     sink = _sink(config)
+    await cancel.check(state.get("run_id", ""))
     messages = state["messages"]
     last = messages[-1] if messages else None
     calls = list(getattr(last, "tool_calls", None) or []) if isinstance(last, AIMessage) else []
@@ -224,9 +264,25 @@ def _deny_text(reason: str, tool_name: str) -> str:
             "系统会把这个结果如实返回给用户；不要用其他方式重试同一操作。")
 
 
+def _apply_todo(args: dict, state: AidaState, sink, run_id: str) -> tuple[ToolResult, dict]:
+    """``todo_write``：只改本 run 的 state，并发事件给前端任务面板。"""
+    items = todo.normalize((args or {}).get("todos"))
+    counts = todo.progress(items)
+    sink.emit("todo.updated", {
+        "runId": run_id,
+        "sessionId": state.get("session_id", ""),
+        "items": items,
+        "done": counts["done"],
+        "total": counts["total"],
+    })
+    logger.info("任务清单更新：run=%s %d/%d", run_id, counts["done"], counts["total"])
+    return ToolResult.success(todo.summary(items), data={"items": items, **counts}), {"todos": items}
+
+
 async def tools(state: AidaState, config: RunnableConfig) -> dict:
     conf = _conf(config)
     sink = _sink(config)
+    await cancel.check(state.get("run_id", ""))
     call = state.get("pending_tool")
     queue = list(state.get("pending_queue") or [])
     if not call:
@@ -243,6 +299,7 @@ async def tools(state: AidaState, config: RunnableConfig) -> dict:
     status = "OK"
     duration_ms = 0
     emitted_output = False
+    extra_state: dict = {}
 
     if level == DENY:
         status = "DENIED"
@@ -289,9 +346,21 @@ async def tools(state: AidaState, config: RunnableConfig) -> dict:
             if blocked:
                 status = "DENIED"
                 result = ToolResult.failure("PERMISSION_DENIED", _deny_text(blocked, name))
+            elif is_state_tool(name):
+                # 清单不碰机器，只改 state；没有 IO，因此也不需要"执行"
+                result, extra_state = _apply_todo(args, state, sink, run_id)
             else:
                 result = await execute_tool(name, args)
                 status = "OK" if result.ok else "FAILED"
+                # 后台/自动转后台的命令：告诉前端"有个任务在跑"，它才能显示进度
+                if isinstance(result.data, dict) and result.data.get("mode") == "background":
+                    sink.emit("bg.start", {
+                        "runId": run_id,
+                        "bgTaskId": result.data.get("bgTaskId"),
+                        "command": result.data.get("command") or args.get("command", ""),
+                        "logPath": result.data.get("logPath", ""),
+                        "pid": result.data.get("pid"),
+                    })
             duration_ms = int((time.monotonic() - started_at) * 1000)
             emitted_output = True
             limit = settings.model_preview_chars
@@ -327,12 +396,14 @@ async def tools(state: AidaState, config: RunnableConfig) -> dict:
         "bytes": result.bytes if result else 0,
     }
     next_head = queue[0] if queue else None
-    return {
+    update = {
         "messages": [tool_message],
         "tool_results": [*(state.get("tool_results") or []), record],
         "pending_tool": next_head,
         "pending_queue": queue[1:] if queue else [],
     }
+    update.update(extra_state)
+    return update
 
 
 # --------------------------------------------------------------------- token_guard
@@ -344,10 +415,16 @@ async def token_guard(state: AidaState, config: RunnableConfig) -> dict:
     ratio = used / window
     limits = state.get("limits") or {}
     max_steps = int(limits.get("maxSteps") or settings.max_steps)
+    max_tokens = int(limits.get("maxTokens") or settings.max_tokens or 0)
 
     if int(state.get("step") or 0) >= max_steps:
         logger.warning("step 超限：run=%s step=%s max=%s", state.get("run_id"), state.get("step"), max_steps)
         return {"error": "RUN_STEP_LIMIT", "need_compact": False}
+
+    if max_tokens > 0 and _usage_total(state.get("usage") or {}) >= max_tokens:
+        logger.warning("token 超限：run=%s used=%s max=%s",
+                       state.get("run_id"), _usage_total(state.get("usage") or {}), max_tokens)
+        return {"error": "RUN_TOKEN_LIMIT", "need_compact": False}
 
     return {"need_compact": ratio >= settings.compact_threshold}
 

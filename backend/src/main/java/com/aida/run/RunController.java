@@ -49,6 +49,19 @@ public class RunController {
     }
 
     /**
+     * 重跑被中断的 run（M2 验收 5）。
+     *
+     * <p>新建一个 run 而不是复用旧 runId：run 是"一次执行"的记录，允许被复写就
+     * 破坏了事件流与审计的可追溯性。旧 run 保持 INTERRUPTED，新 run 从头记录。</p>
+     */
+    @Operation(summary = "重跑一次 run（重跑同一句输入，不是恢复中间态）")
+    @PostMapping("/{runId}/retry")
+    public Result<RunService.StartResult> retry(@PathVariable String runId, Authentication authentication) {
+        String user = authentication == null ? null : authentication.getName();
+        return Result.ok(runService.retry(runId, user, com.aida.common.TraceIdHolder.current()));
+    }
+
+    /**
      * 软删除一次 run：物理行保留，del_status=1、del_by=操作人。
      *
      * <p>刻意不删对应的 run_event —— 事件流是排障证据，按 30 天保留期统一清理。</p>

@@ -66,6 +66,16 @@ POWERSHELL_ADMIN_VERB = re.compile(
     r"Clear|Reset|Uninstall|Install|Write|Out|Rename|Move)-[A-Za-z]+"
 )
 
+# 名字像管理动词、实际只读/只输出的 cmdlet（与 Java BuiltinRules 同步）。
+# 模型为了 UTF-8 把命令包成 powershell -Command "...; Set-Location <repo>; git log"，
+# Set-Location/Write-Output/Out-String 会命中上面的管理动词，导致每条只读命令都弹审批。
+POWERSHELL_READONLY_CMDLET = re.compile(
+    r"(?<![A-Za-z])(?:Set-Location|Write-Output|Write-Host|Write-Verbose|"
+    r"Write-Warning|Write-Debug|Write-Information|Write-Progress|Write-Error|"
+    r"Out-String|Out-Host|Out-Null|Out-GridView|Out-Default|Start-Sleep)"
+    r"(?![A-Za-z])"
+)
+
 # 2>&1 里的 & 会把命令切碎，分段前先剔掉
 STREAM_MERGE = re.compile(r"\d?>&\d")
 
@@ -89,6 +99,16 @@ TOOL_POLICY: dict[str, tuple[str, str]] = {
     "open_app": (ALLOW, "打开应用"),
     "close_app": (CONFIRM, "结束进程"),
     "system_info": (ALLOW, "查询系统信息"),
+    # M2
+    "todo_write": (ALLOW, "会话内任务清单（只改 agent 状态）"),
+    "bash_output": (ALLOW, "读取后台命令输出"),
+    "browser_open": (ALLOW, "打开网页"),
+    "browser_goto": (ALLOW, "网页跳转"),
+    "browser_extract": (ALLOW, "读取网页正文"),
+    "browser_screenshot": (ALLOW, "网页截图"),
+    "browser_close": (ALLOW, "关闭浏览器"),
+    "browser_click": (CONFIRM, "点击网页元素（可能触发提交/下单/发送）"),
+    "browser_fill": (CONFIRM, "填写网页表单（可能包含账号密码）"),
 }
 
 
@@ -154,26 +174,29 @@ def classify_bash(command: str) -> tuple[str, str]:
 
     normalized = STREAM_MERGE.sub("", command)
     lowered = normalized.lower()
+    # 判定副本：只读 cmdlet 抹成 echo，避免 Set-Location 被当成管理操作。
+    # 原始 normalized 仍用于 heads（说明执行了什么）。
+    scan = POWERSHELL_READONLY_CMDLET.sub("echo", normalized)
 
     for pattern in HARD_DENY_PATTERNS:
         if pattern in lowered:
             return DENY, f"命令包含硬拒绝模式 '{pattern}'"
 
-    if DESTRUCTIVE_WORD.search(normalized):
+    if DESTRUCTIVE_WORD.search(scan):
         if any(marker in lowered for marker in SYSTEM_DIR_MARKERS):
             return DENY, "删除/移动类命令指向系统目录"
         return CONFIRM, "删除/移动/重命名操作（不可逆）"
 
-    if DELETE_FLAG.search(normalized):
+    if DELETE_FLAG.search(scan):
         return CONFIRM, "命令带 -delete/-exec 参数，会删除文件或执行命令"
 
-    if GIT_DESTRUCTIVE.search(normalized):
+    if GIT_DESTRUCTIVE.search(scan):
         return CONFIRM, "git 删除类操作（丢分支/标签/未跟踪文件）"
 
-    if KILL_WORD.search(normalized):
+    if KILL_WORD.search(scan):
         return CONFIRM, "结束进程操作"
 
-    if POWERSHELL_ADMIN_VERB.search(normalized):
+    if POWERSHELL_ADMIN_VERB.search(scan):
         return CONFIRM, "PowerShell 管理操作（会改系统状态）"
 
     heads: list[str] = []

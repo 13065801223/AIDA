@@ -106,7 +106,7 @@ springdoc:
     operations-sorter: method
 
 aida:
-  version: ${AIDA_APP_VERSION:0.1.0-m0}
+  version: ${AIDA_APP_VERSION:0.3.0-m2}
   request-timeout-ms: ${AIDA_REQUEST_TIMEOUT_MS:30000}
   # 本地数据目录：主密钥文件、桌面版 SQLite、转录都落这里（不写死盘符）
   data-dir: ${AIDA_DATA_DIR:${user.home}/.aida}
@@ -114,7 +114,7 @@ aida:
     echo: true
     chat: true
     knowledge: false
-    schedule: false
+    schedule: true
     license: false
   agent:
     base-url: ${AIDA_AGENT_BASE_URL}
@@ -122,6 +122,7 @@ aida:
     echo-path: ${AIDA_AGENT_ECHO_PATH:/internal/v1/echo/stream}
     run-path: ${AIDA_AGENT_RUN_PATH:/internal/v1/runs}
     health-path: ${AIDA_AGENT_HEALTH_PATH:/health}
+    bg-tasks-path: ${AIDA_AGENT_BG_TASKS_PATH:/internal/v1/bg-tasks}
     timeout-sec: ${AIDA_AGENT_TIMEOUT_SEC:120}
   security:
     jwt-secret: ${AIDA_JWT_SECRET}
@@ -150,10 +151,36 @@ aida:
   run:
     max-steps: ${AIDA_RUN_MAX_STEPS:30}
     timeout-sec: ${AIDA_RUN_TIMEOUT_SEC:600}
+    # 单轮 token 上限（输入+输出累计），随 limits 下发给 agent；<=0 表示不限制
+    max-tokens: ${AIDA_RUN_MAX_TOKENS:32768}
     heartbeat-ms: ${AIDA_RUN_HEARTBEAT_MS:15000}
     stale-sec: ${AIDA_RUN_STALE_SEC:90}
     session-lock-enabled: ${AIDA_RUN_SESSION_LOCK:true}
     event-flush-ms: ${AIDA_RUN_EVENT_FLUSH_MS:200}
+    # 必须与 agent 的 AIDA_AGENT_CANCEL_KEY_PREFIX 一致，否则取消信号落不到同一把 key
+    cancel-key-prefix: ${AIDA_CANCEL_KEY_PREFIX:aida:cancel}
+  # TaskBus（SPEC §2.2）：redis=dev，inprocess=desktop/单测，rabbitmq=server（M4）
+  taskbus:
+    type: ${AIDA_TASKBUS_TYPE:redis}
+    key-prefix: ${AIDA_TASKBUS_KEY_PREFIX:aida:bus}
+    batch-size: ${AIDA_TASKBUS_BATCH_SIZE:10}
+    poll-ms: ${AIDA_TASKBUS_POLL_MS:1000}
+    max-attempts: ${AIDA_TASKBUS_MAX_ATTEMPTS:3}
+    backoff-sec: ${AIDA_TASKBUS_BACKOFF_SEC:5}
+    lease-sec: ${AIDA_TASKBUS_LEASE_SEC:120}
+  schedule:
+    # 扫描间隔决定"到点误差"上限；不参与 cron 计算
+    scan-ms: ${AIDA_SCHEDULE_SCAN_MS:15000}
+    initial-delay-ms: ${AIDA_SCHEDULE_INITIAL_DELAY_MS:20000}
+    batch-size: ${AIDA_SCHEDULE_BATCH_SIZE:5}
+    entry: ${AIDA_SCHEDULE_ENTRY:SCHEDULE}
+  bg:
+    # 后台任务心跳超过这么久且仍是 RUNNING → INTERRUPTED（agent 重启后不再持有进程）
+    stale-sec: ${AIDA_BG_STALE_SEC:180}
+    list-limit: ${AIDA_BG_LIST_LIMIT:50}
+  todo:
+    max-items: ${AIDA_TODO_MAX_ITEMS:60}
+    list-limit: ${AIDA_TODO_LIST_LIMIT:200}
   retention:
     # run_event 是唯一允许物理清理的证据表（ADR-0002 白名单）
     run-event-days: ${AIDA_RUN_EVENT_RETENTION_DAYS:30}

@@ -34,3 +34,12 @@ def fake_home(workdir, monkeypatch) -> Path:
     home.mkdir(exist_ok=True)
     monkeypatch.setattr(settings, "workspace_root", str(home))
     return home
+
+
+@pytest.fixture(autouse=True)
+def _no_cancel_signal(monkeypatch):
+    """单测不连 Redis 读取消标记：每次节点入口一次 GET 会让测试慢且依赖外部服务。
+
+    取消语义本身由 ``test_m2_cancel.py`` 用假 Redis 覆盖。
+    """
+    monkeypatch.setattr(settings, "cancel_check_enabled", False)

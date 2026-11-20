@@ -5,6 +5,7 @@ import MessageBubble from '@/components/chat/MessageBubble.vue'
 import ToolCard from '@/components/chat/ToolCard.vue'
 import ApprovalDialog from '@/components/chat/ApprovalDialog.vue'
 import SessionSidebar from '@/components/chat/SessionSidebar.vue'
+import TaskPanel from '@/components/task/TaskPanel.vue'
 import { useRouter } from 'vue-router'
 import { useChatStore } from '@/run/store'
 
@@ -86,7 +87,8 @@ async function removeSession(id: string) {
 onMounted(async () => {
   try {
     await chat.loadSessions()
-    if (chat.sessions.length === 0) {
+    // 新窗口/新标签页没有"本标签页会话" → 直接开一个新会话，不去继承别人的旧会话
+    if (!chat.currentSessionId) {
       await chat.newSession()
     }
   } catch (error) {
@@ -121,6 +123,9 @@ onBeforeUnmount(() => {
           </el-tag>
           <el-button v-if="chat.busy" text size="small" type="danger" @click="chat.cancel">
             取消
+          </el-button>
+          <el-button text size="small" @click="chat.panelOpen = !chat.panelOpen">
+            {{ chat.panelOpen ? '隐藏任务面板' : '任务面板' }}
           </el-button>
         </div>
       </header>
@@ -194,6 +199,18 @@ onBeforeUnmount(() => {
         </div>
       </footer>
     </section>
+
+    <TaskPanel
+      v-if="chat.panelOpen"
+      :todos="chat.todos"
+      :bg-tasks="chat.bgTasks"
+      :timeline="chat.timeline"
+      :tab="chat.panelTab"
+      :running="chat.runStatus === 'RUNNING'"
+      @update:tab="(value) => (chat.panelTab = value)"
+      @refresh="chat.refreshTodos(); chat.refreshBgTasks()"
+      @close="chat.panelOpen = false"
+    />
 
     <ApprovalDialog
       v-if="chat.approval"

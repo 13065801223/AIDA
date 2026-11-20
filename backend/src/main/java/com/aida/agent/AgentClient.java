@@ -101,7 +101,49 @@ public class AgentClient {
         }
     }
 
+    /**
+     * 后台任务列表（M2）。agent 不可达时返回空 Map——调用方据此退化为"只用库里的状态"。
+     */
+    public Map<String, Object> getBgTasks(String runId) {
+        String path = trimTrailingSlash(baseUrl()) + props.getAgent().getBgTasksPath()
+                + (runId == null || runId.isBlank() ? "" : "?runId=" + runId);
+        return getJson(path, "查询后台任务");
+    }
+
+    /** 后台任务输出（透传 agent 的日志窗口）。 */
+    public Map<String, Object> getBgOutput(String taskId, int maxChars, int offset) {
+        String path = trimTrailingSlash(baseUrl()) + props.getAgent().getBgTasksPath() + "/"
+                + taskId + "/output?max_chars=" + Math.max(0, maxChars) + "&offset=" + Math.max(0, offset);
+        return getJson(path, "读取后台任务输出");
+    }
+
     // ------------------------------------------------------------------ 内部
+
+    /** 内部 JSON GET：失败一律返回空 Map，让调用方决定怎么降级。 */
+    private Map<String, Object> getJson(String url, String what) {
+        HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+                .timeout(Duration.ofSeconds(5))
+                .header(HEADER_INTERNAL_TOKEN, props.getAgent().getInternalToken())
+                .header(HEADER_CALLBACK_BASE, localEndpoint.baseUrl())
+                .GET()
+                .build();
+        try {
+            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() != 200) {
+                log.debug("{} 失败：HTTP {} url={}", what, response.statusCode(), url);
+                return Map.of();
+            }
+            return objectMapper.readValue(response.body(),
+                    new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {
+                    });
+        } catch (IOException ex) {
+            log.debug("{} 失败（agent 不可达）：{}", what, ex.toString());
+            return Map.of();
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            return Map.of();
+        }
+    }
 
     private String baseUrl() {
         return props.getAgent().getBaseUrl();

@@ -69,6 +69,44 @@ public class ToolCallService {
         mapper.updateById(entity);
     }
 
+    /**
+     * 记录工具返回的内容（预览，非全量）。
+     *
+     * <p>以前只写"决策"不写"结果"，`tool_call` 表里 status 永远是 PENDING、
+     * duration_ms 恒为 0、output 为空——排查"这个工具到底做了什么"只能翻日志。</p>
+     */
+    public void recordOutput(String toolCallId, String output) {
+        update(toolCallId, entity -> entity.setOutput(trim(output, 8000)));
+    }
+
+    /** run 收到 tool.end 时回写终态；失败不能影响事件转发。 */
+    public void finish(String toolCallId, String status, Long durationMs, String error) {
+        update(toolCallId, entity -> {
+            if (status != null && !status.isBlank()) {
+                entity.setStatus(status);
+            }
+            if (durationMs != null && durationMs >= 0) {
+                entity.setDurationMs(durationMs);
+            }
+            if (error != null && !error.isBlank()) {
+                entity.setError(trim(error, 1000));
+            }
+        });
+    }
+
+    private void update(String toolCallId, java.util.function.Consumer<ToolCallEntity> mutator) {
+        try {
+            ToolCallEntity entity = findByCallId(toolCallId);
+            if (entity == null) {
+                return;
+            }
+            mutator.accept(entity);
+            mapper.updateById(entity);
+        } catch (Exception ex) {
+            log.warn("回写工具调用失败：toolCallId={} err={}", toolCallId, ex.toString());
+        }
+    }
+
     public ToolCallEntity findByCallId(String toolCallId) {
         return mapper.selectOne(Wrappers.<ToolCallEntity>lambdaQuery()
                 .eq(ToolCallEntity::getToolCallId, toolCallId)

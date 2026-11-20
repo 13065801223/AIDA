@@ -134,6 +134,21 @@ public class ConversationService {
         return rows.reversed();
     }
 
+    /**
+     * 会话最后一条用户消息的文本（重跑用）。
+     *
+     * <p>重跑不存"原始 prompt"副本：用户消息本身就是唯一的输入记录，
+     * 再存一份就有两个真相源，改一处忘一处就会重跑错内容。</p>
+     */
+    public String lastUserMessage(String sessionId) {
+        ChatMessageEntity row = messageMapper.selectOne(Wrappers.<ChatMessageEntity>lambdaQuery()
+                .eq(ChatMessageEntity::getSessionId, sessionId)
+                .eq(ChatMessageEntity::getRole, "user")
+                .orderByDesc(ChatMessageEntity::getSeq)
+                .last("LIMIT 1"));
+        return row == null ? null : row.getContent();
+    }
+
     public ChatMessageEntity appendMessage(String sessionId, String runId, String role, String content,
                                           String contentType, int tokenIn, int tokenOut) {
         long nextSeq = nextSeq(sessionId);

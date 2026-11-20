@@ -1,5 +1,5 @@
-"""AIDA agent 运行时（M1：LangGraph 图 + 本机工具 + 审批中断）。"""
+"""AIDA agent 运行时（M2：任务规划 + 后台任务 + 浏览器 + 预算与取消）。"""
 
 __all__ = ["__version__"]
 
-__version__ = "0.2.0-m1"
+__version__ = "0.3.0-m2"

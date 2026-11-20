@@ -66,6 +66,9 @@ def build_chat_model(spec: ModelSpec, *, streaming: bool = True) -> ChatOpenAI:
         "timeout": settings.llm_timeout_sec,
         # 模型网关偶发 5xx 时重试一次即可；重试太多会把一次对话拖成几分钟
         "max_retries": 1,
+        # 不显式打开，OpenAI 兼容端点默认不回 usage（langchain 只在官方 base_url
+        # 下自动开），结果是 token 记账恒为 0、maxTokens 预算永远不触发。
+        "stream_usage": settings.llm_stream_usage,
     }
     if spec.max_tokens > 0:
         kwargs["max_tokens"] = spec.max_tokens

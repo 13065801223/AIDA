@@ -55,6 +55,7 @@ onBeforeUnmount(() => {
         <span class="app__logo">AIDA</span>
         <nav class="app__nav">
           <RouterLink to="/chat" class="app__link">聊天</RouterLink>
+          <RouterLink to="/schedules" class="app__link">定时任务</RouterLink>
           <RouterLink to="/settings" class="app__link">模型设置</RouterLink>
           <RouterLink to="/echo" class="app__link app__link--muted">链路自检</RouterLink>
         </nav>

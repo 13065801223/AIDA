@@ -24,7 +24,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "aida-agent"
-    version: str = "0.2.0-m1"
+    version: str = "0.3.0-m2"
 
     # 监听地址与端口：必须由 AIDA_AGENT_HOST / AIDA_AGENT_PORT 下发。
     # 这是唯一对外暴露面（且必须是回环），所以不提供代码内默认值，缺配置直接拒绝启动。
@@ -47,6 +47,12 @@ class Settings(BaseSettings):
     max_steps: int = 30
     # 单轮最长墙钟时间
     run_timeout_sec: int = 600
+    # 单轮 token 上限（输入+输出累计）；<=0 表示不设上限。
+    # 后端每次 run 也会通过 limits.maxTokens 下发，这里只是脱离后端时的兜底。
+    max_tokens: int = 0
+    # 取消信号：backend 写 Redis key，agent 在每个节点入口检查一次（M2 §6）
+    cancel_key_prefix: str = "aida:cancel"
+    cancel_check_enabled: bool = True
 
     # ---------------------------------------------------------------- 工具
     # 相对路径的基准目录；留空 = 当前用户主目录。
@@ -60,6 +66,33 @@ class Settings(BaseSettings):
     persist_threshold: int = 20000
     # 单文件读取上限（字节），超限提示用 offset/limit 分段
     max_read_bytes: int = 2_000_000
+
+    # ---------------------------------------------------------------- 后台任务
+    # 前台 bash 超过这个秒数就转后台，返回 bg 任务号让模型用 bash_output 拉取。
+    # 0 表示关闭自动转后台（只能显式 run_in_background=true）。
+    auto_background_sec: int = 30
+    # 同时运行的后台任务上限，超过拒绝新任务（避免把用户机器塞满）
+    bg_max_running: int = 8
+    # bash_output 单次回给模型的最大字符数
+    bg_output_chars: int = 8000
+
+    # ---------------------------------------------------------------- 任务清单
+    # 会话内 todo 最多条目数；超过截断并提示模型精简
+    todo_max_items: int = 30
+
+    # ---------------------------------------------------------------- 浏览器
+    browser_enabled: bool = True
+    # 默认无头；需要看过程可在 .env 里开
+    browser_headless: bool = True
+    # 浏览器通道：留空 = 用 Playwright 自带的 Chromium（首次使用需下载）；
+    # 填 chrome / msedge / chromium = 直接用系统已装的浏览器（离线/内网机器用这个）
+    browser_channel: str = ""
+    # 用户数据目录（登录态落这里，绝不把 cookie 写进 DB）；留空= data_dir/browser
+    browser_profile_dir: str = ""
+    # 单次操作（导航/点击/取文本）超时（秒）
+    browser_timeout_sec: int = 30
+    # extract 返回给模型的最大字符数
+    browser_extract_chars: int = 6000
 
     # ---------------------------------------------------------------- 上下文压缩
     # 模型窗口（token），配置化而非按模型写死
@@ -112,6 +145,9 @@ class Settings(BaseSettings):
     llm_max_tokens: int = 0
     # 单次 LLM 请求超时（秒）
     llm_timeout_sec: int = 120
+    # 流式调用是否要求返回 usage（maxTokens 预算与 token 记账都依赖它）。
+    # 个别 OpenAI 兼容网关不认 stream_options，遇到 400 时把它关掉。
+    llm_stream_usage: bool = True
 
     @property
     def backend_token(self) -> str:

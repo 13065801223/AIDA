@@ -29,6 +29,8 @@ class AidaState(TypedDict, total=False):
     pending_queue: list[dict[str, Any]]
     # 已完成的工具结果摘要（落 run 用，不进 prompt）
     tool_results: list[dict[str, Any]]
+    # 会话内任务清单（todo_write 覆盖式提交）；每一步注入系统提示词
+    todos: list[dict[str, Any]]
     # 权限策略快照（Java 下发，仅供展示/兜底）
     policy: dict[str, Any]
     # 运行限制：maxSteps / timeoutSec / maxTokens

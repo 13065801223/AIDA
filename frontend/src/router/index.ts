@@ -16,6 +16,7 @@ export const router = createRouter({
       meta: { public: true },
     },
     { path: '/chat', name: 'chat', component: () => import('@/views/ChatView.vue') },
+    { path: '/schedules', name: 'schedules', component: () => import('@/views/ScheduleView.vue') },
     { path: '/settings', name: 'settings', component: () => import('@/views/SettingsView.vue') },
     // M0 的回显页保留：链路自检时还能用，不删已验收的能力
     { path: '/echo', name: 'echo', component: () => import('@/views/EchoView.vue') },

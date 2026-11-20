@@ -1,5 +1,6 @@
 import type { ApprovalView, MessageView } from './api'
 import type { RunEvent } from './sse'
+import type { TodoItem } from '@/task/api'
 
 /** 聊天时间线里的一格：消息气泡 / 工具卡片 / 一行状态提示。 */
 export type ChatItem =
@@ -40,6 +41,10 @@ export interface EventEffect {
   runStatus?: string
   error?: string
   finished?: boolean
+  /** 模型提交的新清单（覆盖式） */
+  todos?: TodoItem[]
+  /** 新出现的后台任务：store 据此刷新列表 */
+  bgStarted?: { id: string; command: string }
 }
 
 /** 历史消息 → 时间线。只回放 user/assistant 文本，工具卡片不重放（明细在审计里）。 */
@@ -221,6 +226,20 @@ export function applyRunEvent(items: ChatItem[], event: RunEvent): EventEffect {
 
     case 'run.status': {
       return { items, runStatus: String(data.status ?? 'RUNNING') }
+    }
+
+    case 'todo.updated': {
+      // 清单是覆盖式提交：直接用事件里的数组替换，不做增量合并
+      const todos = Array.isArray(data.items) ? (data.items as TodoItem[]) : []
+      return { items, todos }
+    }
+
+    case 'bg.start': {
+      const id = String(data.bgTaskId ?? '')
+      if (!id) {
+        return { items }
+      }
+      return { items, bgStarted: { id, command: String(data.command ?? '') } }
     }
 
     case 'run.completed': {

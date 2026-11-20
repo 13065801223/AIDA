@@ -15,8 +15,15 @@ import {
 import { ApiError } from '@/api/http'
 import { applyRunEvent, itemsFromMessages, localNotice, type ChatItem } from './service'
 import { openRunStream } from './sse'
+import { listBgTasks, listTodos, type BgTaskView, type TodoItem } from '@/task/api'
 
 type RunStatus = 'IDLE' | 'RUNNING' | 'WAITING_APPROVAL' | 'COMPLETED' | 'FAILED'
+
+/**
+ * 当前会话只在**本标签页**记：刷新能恢复，新窗口/新标签页天然是空的 → 新建会话。
+ * 用 localStorage 会让"新窗口"继承上一窗口的会话，正是之前那个困惑的来源。
+ */
+const CURRENT_SESSION_KEY = 'aida.currentSession'
 
 export const useChatStore = defineStore('chat', {
   state: () => ({
@@ -32,6 +39,11 @@ export const useChatStore = defineStore('chat', {
     errorCode: 0,
     sending: false,
     loadingHistory: false,
+    // M2：任务面板（清单 / 后台任务 / 时间线共用一列）
+    todos: [] as TodoItem[],
+    bgTasks: [] as BgTaskView[],
+    panelOpen: true,
+    panelTab: 'todos' as 'todos' | 'bg' | 'timeline',
     // SSE 句柄不放响应式数据（AbortController 不可序列化），但 pinia 的 state 是最省事的位置
     streamController: null as AbortController | null,
   }),
@@ -40,14 +52,26 @@ export const useChatStore = defineStore('chat', {
     busy: (state): boolean => state.runStatus === 'RUNNING' || state.sending,
     currentSession: (state): SessionView | undefined =>
       state.sessions.find((s) => s.id === state.currentSessionId),
+    todoProgress: (state): { done: number; total: number } => ({
+      done: state.todos.filter((item) => item.status === 'DONE').length,
+      total: state.todos.length,
+    }),
+    /** 运行时间线：工具卡片按出现顺序，够用且不额外造数据 */
+    timeline: (state): Extract<ChatItem, { kind: 'tool' }>[] =>
+      state.items.filter((item): item is Extract<ChatItem, { kind: 'tool' }> => item.kind === 'tool'),
   },
 
   actions: {
     // ---------------------------------------------------------------- 会话
     async loadSessions() {
       this.sessions = await listSessions()
-      if (!this.currentSessionId && this.sessions.length > 0) {
-        await this.openSession(this.sessions[0].id)
+      if (this.currentSessionId) {
+        return
+      }
+      // 只恢复本标签页上次打开的会话；没有就留空，由页面新建
+      const remembered = sessionStorage.getItem(CURRENT_SESSION_KEY)
+      if (remembered && this.sessions.some((session) => session.id === remembered)) {
+        await this.openSession(remembered)
       }
     },
 
@@ -55,18 +79,22 @@ export const useChatStore = defineStore('chat', {
       const created = await createSession()
       this.sessions = [created, ...this.sessions]
       this.currentSessionId = created.id
+      sessionStorage.setItem(CURRENT_SESSION_KEY, created.id)
       this.items = []
       this.runStatus = 'IDLE'
       this.currentRunId = ''
       this.lastSeq = 0
       this.approval = null
       this.error = ''
+      this.todos = []
+      this.bgTasks = []
       return created.id
     },
 
     async openSession(sessionId: string) {
       this.closeStream()
       this.currentSessionId = sessionId
+      sessionStorage.setItem(CURRENT_SESSION_KEY, sessionId)
       this.items = []
       this.runStatus = 'IDLE'
       this.currentRunId = ''
@@ -74,10 +102,18 @@ export const useChatStore = defineStore('chat', {
       this.error = ''
       this.errorCode = 0
       this.approval = null
+      this.todos = []
+      this.bgTasks = []
       this.loadingHistory = true
       try {
-        const page = await listMessages(sessionId)
+        // 清单与后台任务单独取：它们不属于"消息历史"，刷新页面后也要能恢复
+        const [page, todos] = await Promise.all([
+          listMessages(sessionId),
+          listTodos(sessionId).catch(() => [] as TodoItem[]),
+        ])
         this.items = itemsFromMessages(page.items)
+        this.todos = todos
+        void this.refreshBgTasks()
         const lastRunId = [...page.items].reverse().find((m) => m.runId)?.runId ?? ''
         if (!lastRunId) {
           return
@@ -106,6 +142,7 @@ export const useChatStore = defineStore('chat', {
       this.sessions = this.sessions.filter((s) => s.id !== sessionId)
       if (this.currentSessionId === sessionId) {
         this.currentSessionId = ''
+        sessionStorage.removeItem(CURRENT_SESSION_KEY)
         this.items = []
         if (this.sessions.length > 0) {
           await this.openSession(this.sessions[0].id)
@@ -164,6 +201,12 @@ export const useChatStore = defineStore('chat', {
         onEvent: (event) => {
           const effect = applyRunEvent(this.items, event)
           this.items = effect.items
+          if (effect.todos) {
+            this.todos = effect.todos
+          }
+          if (effect.bgStarted) {
+            void this.refreshBgTasks()
+          }
           if (effect.approval) {
             this.approval = effect.approval
             this.runStatus = 'WAITING_APPROVAL'
@@ -240,6 +283,27 @@ export const useChatStore = defineStore('chat', {
         this.sessions = await listSessions()
       } catch {
         // 列表刷新失败不影响聊天
+      }
+    },
+
+    // ---------------------------------------------------------------- 任务面板
+    async refreshBgTasks() {
+      try {
+        // 不按 runId 过滤：上一个 run 起的后台命令，这个 run 里仍要能看到
+        this.bgTasks = await listBgTasks(undefined, 50)
+      } catch {
+        // 后台任务列表是辅助信息，失败不影响主流程
+      }
+    },
+
+    async refreshTodos() {
+      if (!this.currentSessionId) {
+        return
+      }
+      try {
+        this.todos = await listTodos(this.currentSessionId)
+      } catch {
+        // 同上
       }
     },
   },

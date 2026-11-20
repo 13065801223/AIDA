@@ -81,6 +81,23 @@ public final class BuiltinRules {
             "(?<![A-Za-z])(?:Set|New|Remove|Stop|Restart|Invoke|Disable|Enable|"
                     + "Clear|Reset|Uninstall|Install|Write|Out|Rename|Move)-[A-Za-z]+");
 
+    /**
+     * 名字长得像管理动词、实际只读/只输出的 cmdlet。
+     *
+     * <p>2026-11-20 实测：模型为了 UTF-8 输出把每条命令包成
+     * {@code powershell -Command "...; Set-Location D:\repo; git log"}，
+     * {@code Set-Location}（等于 cd）、{@code Write-Output}、{@code Out-String}
+     * 全部命中上面的 {@link #POWERSHELL_ADMIN_VERB}，一个日报任务弹了 8 次审批。</p>
+     *
+     * <p>做法是扫管理动词前先把这些**确知无副作用**的名字替换成 {@code echo}，
+     * 其余 {@code Out-File}（写文件）、{@code Remove-Item}（删）保持原样被拦。</p>
+     */
+    private static final Pattern POWERSHELL_READONLY_CMDLET = Pattern.compile(
+            "(?<![A-Za-z])(?:Set-Location|Write-Output|Write-Host|Write-Verbose|"
+                    + "Write-Warning|Write-Debug|Write-Information|Write-Progress|Write-Error|"
+                    + "Out-String|Out-Host|Out-Null|Out-GridView|Out-Default|Start-Sleep)"
+                    + "(?![A-Za-z])");
+
     /** 形如 {@code 2>&1} 的流合并；它里面的 {@code &} 会把分段切碎，先剔掉。 */
     private static final Pattern STREAM_MERGE = Pattern.compile("\\d?>&\\d");
 
@@ -168,19 +185,23 @@ public final class BuiltinRules {
             return new Draft(PermissionLevel.DENY, hard);
         }
 
-        if (DESTRUCTIVE_WORD.matcher(normalized).find()) {
+        // 判定用的副本：把只读 cmdlet 抹成 echo，避免 Set-Location 之类被当成管理操作。
+        // 原始 normalized 仍用于生成"执行了什么"的可读原因（heads）。
+        String scan = POWERSHELL_READONLY_CMDLET.matcher(normalized).replaceAll("echo");
+
+        if (DESTRUCTIVE_WORD.matcher(scan).find()) {
             return new Draft(PermissionLevel.CONFIRM, "删除/移动/重命名操作（不可逆）");
         }
-        if (DELETE_FLAG.matcher(normalized).find()) {
+        if (DELETE_FLAG.matcher(scan).find()) {
             return new Draft(PermissionLevel.CONFIRM, "命令带 -delete/-exec 参数，会删除文件或执行命令");
         }
-        if (GIT_DESTRUCTIVE.matcher(normalized).find()) {
+        if (GIT_DESTRUCTIVE.matcher(scan).find()) {
             return new Draft(PermissionLevel.CONFIRM, "git 删除类操作（丢分支/标签/未跟踪文件）");
         }
-        if (KILL_WORD.matcher(normalized).find()) {
+        if (KILL_WORD.matcher(scan).find()) {
             return new Draft(PermissionLevel.CONFIRM, "结束进程操作");
         }
-        if (POWERSHELL_ADMIN_VERB.matcher(normalized).find()) {
+        if (POWERSHELL_ADMIN_VERB.matcher(scan).find()) {
             return new Draft(PermissionLevel.CONFIRM, "PowerShell 管理操作（会改系统状态）");
         }
 

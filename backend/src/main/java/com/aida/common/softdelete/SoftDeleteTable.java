@@ -13,7 +13,11 @@ public enum SoftDeleteTable {
     CHAT_MESSAGE("chat_message"),
     AGENT_RUN("agent_run"),
     PERM_RULE("perm_rule"),
-    MODEL_PROVIDER("model_provider");
+    MODEL_PROVIDER("model_provider"),
+    // M2：定时任务可删；todo 条目随清单移除而软删（保留轨迹）
+    SCHEDULED_TASK("scheduled_task"),
+    AGENT_TODO("agent_todo"),
+    BG_TASK("bg_task");
 
     private final String tableName;
 

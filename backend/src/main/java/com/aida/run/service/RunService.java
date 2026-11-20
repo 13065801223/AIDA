@@ -10,16 +10,21 @@ import com.aida.common.ClientAbort;
 import com.aida.common.ErrorCode;
 import com.aida.common.TraceIdHolder;
 import com.aida.common.Ulid;
+import com.aida.common.event.RunFinishedEvent;
 import com.aida.config.AidaProperties;
 import com.aida.internal.LocalEndpoint;
 import com.aida.model.service.ModelProviderService;
+import com.aida.permission.service.ToolCallService;
 import com.aida.run.RunChannel;
 import com.aida.run.RunChannelRegistry;
 import com.aida.run.RunEvent;
 import com.aida.run.RunRepository;
+import com.aida.task.service.BgTaskService;
+import com.aida.task.service.TodoService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
@@ -65,11 +70,18 @@ public class RunService {
     private final SessionLocks locks;
     private final LocalEndpoint localEndpoint;
     private final ExecutorService executor;
+    private final TodoService todos;
+    private final BgTaskService bgTasks;
+    private final ToolCallService toolCalls;
+    private final CancelSignal cancelSignal;
+    private final ApplicationEventPublisher events;
 
     public RunService(AidaProperties props, AgentClient agentClient, RunChannelRegistry registry,
                       RunRepository repository, RunEventBus bus, RunEventWriter eventWriter,
                       ConversationService conversations, ModelProviderService models,
                       SessionLocks locks, LocalEndpoint localEndpoint,
+                      TodoService todos, BgTaskService bgTasks, ToolCallService toolCalls,
+                      CancelSignal cancelSignal, ApplicationEventPublisher events,
                       @Qualifier("aidaRunExecutor") ExecutorService executor) {
         this.props = props;
         this.agentClient = agentClient;
@@ -81,6 +93,11 @@ public class RunService {
         this.models = models;
         this.locks = locks;
         this.localEndpoint = localEndpoint;
+        this.todos = todos;
+        this.bgTasks = bgTasks;
+        this.toolCalls = toolCalls;
+        this.cancelSignal = cancelSignal;
+        this.events = events;
         this.executor = executor;
     }
 
@@ -125,6 +142,8 @@ public class RunService {
             body.put("model", modelPayload(model));
             body.put("policy", policySnapshot(session.getEntry()));
             body.put("limits", limits());
+            // 清单随 run 下发：服务重启后图 state 没了，但"做到哪一步"不该丢
+            body.put("todos", todos.activeItems(sessionId));
             body.put("callbackBase", localEndpoint.baseUrl());
 
             executor.submit(() -> relay(runId, sessionId, body, channel, traceId, false));
@@ -193,6 +212,9 @@ public class RunService {
         if (channel == null) {
             throw new BizException(ErrorCode.RUN_NOT_FOUND);
         }
+        // 两条路一起走：Redis 标记给"跑在别的进程/正在长任务里"的 agent；
+        // 内部 HTTP 让当前进程里的 task 立刻停下（详见 CancelSignal 的注释）
+        cancelSignal.mark(runId);
         agentClient.cancelRun(runId);
         String sessionId = repository.findSessionId(runId);
         if (sessionId != null) {
@@ -204,7 +226,30 @@ public class RunService {
                 "用户取消", true);
         channel.close("CANCELLED");
         bus.flush(runId);
+        events.publishEvent(new RunFinishedEvent(runId, sessionId, "CANCELLED"));
         return true;
+    }
+
+    /**
+     * 重跑一次被中断的 run（M2 验收 5 的"可续跑"）。
+     *
+     * <p>口径必须说清楚：这是**重跑整轮**，不是恢复到中断前的那一步。
+     * 从图中间态恢复需要 checkpoint + 同一份 state，而进程被 kill 时
+     * checkpoint 可能停在一个"半写"的位置，硬恢复会出现"工具执行了但模型不知道"。
+     * 重跑同一句输入是唯一不会骗人的做法：模型看到的是完整历史 + 同一句请求，
+     * 它会自己判断哪些事已经做过（必要时用 todo_write 重新对齐）。</p>
+     */
+    public StartResult retry(String runId, String user, String traceId) {
+        String sessionId = repository.findSessionId(runId);
+        if (sessionId == null) {
+            throw new BizException(ErrorCode.RUN_NOT_FOUND);
+        }
+        String prompt = conversations.lastUserMessage(sessionId);
+        if (prompt == null || prompt.isBlank()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "找不到可重跑的用户输入");
+        }
+        log.info("重跑 run：from={} session={}", runId, sessionId);
+        return start(sessionId, prompt, user, traceId);
     }
 
     /**
@@ -224,7 +269,10 @@ public class RunService {
         if (!repository.exists(runId)) {
             throw new BizException(ErrorCode.RUN_NOT_FOUND);
         }
-        return new RunSnapshot(runId, "COMPLETED", eventWriter.maxSeq(runId));
+        // 通道没了（进程重启/run 早已结束）：状态必须读库，不能一律当 COMPLETED。
+        // 否则前端会把 INTERRUPTED 的 run 显示成"已完成"，用户以为事情做完了。
+        String status = repository.findStatus(runId);
+        return new RunSnapshot(runId, status == null ? "INTERRUPTED" : status, eventWriter.maxSeq(runId));
     }
 
     // ------------------------------------------------------------------ 订阅
@@ -264,7 +312,7 @@ public class RunService {
             }
             agentClient.startOrResume(resumed, runId, body, traceId, event -> {
                 try {
-                    handleAgentEvent(runId, event, collector);
+                    handleAgentEvent(runId, sessionId, event, collector);
                 } catch (RuntimeException ex) {
                     log.warn("转发事件失败：run={} type={} err={}", runId, event.type(), ex.toString());
                 }
@@ -301,7 +349,8 @@ public class RunService {
         }
     }
 
-    private void handleAgentEvent(String runId, AgentEvent event, AssistantCollector collector) {
+    @SuppressWarnings("unchecked")
+    private void handleAgentEvent(String runId, String sessionId, AgentEvent event, AssistantCollector collector) {
         String type = event.type();
         Map<String, Object> data = event.data();
 
@@ -317,12 +366,24 @@ public class RunService {
             collector.onEnd(data);
         } else if ("message.start".equals(type)) {
             collector.onStart(data);
+        } else if ("todo.updated".equals(type)) {
+            // 清单落库：刷新页面、重开浏览器都能看到同一份进度
+            Object items = data.get("items");
+            if (items instanceof List<?> list) {
+                todos.sync(sessionId, runId, (List<Map<String, Object>>) list);
+            }
+        } else if ("bg.start".equals(type)) {
+            bgTasks.onStart(runId, sessionId, null, data);
         } else if ("tool.output".equals(type)) {
             // 工具真实返回值：排查"界面没反应"时，第一个要看的就是这一行
+            toolCalls.recordOutput(text(data.get("toolCallId")), text(data.get("preview")));
             log.info("工具结果：run={} tool={} ok={} code={} preview={}",
                     runId, data.get("toolCallId"), data.get("ok"), data.get("errorCode"),
                     shortText(data.get("preview"), 160));
         } else if ("tool.end".equals(type)) {
+            // 落库终态：tool_call 的 status/duration/error 以前永远是 PENDING/0/空
+            toolCalls.finish(text(data.get("toolCallId")), text(data.get("status")),
+                    longValue(data.get("durationMs")), text(data.get("reason")));
             log.info("工具结束：run={} tool={} status={} cost={}ms",
                     runId, data.get("toolCallId"), data.get("status"), data.get("durationMs"));
         }
@@ -369,6 +430,10 @@ public class RunService {
             }
         }
         log.info("run 收尾：run={} status={} steps={} durationMs={}", runId, status, steps, durationMs);
+        // 终态事件（定时任务回写 last_status、M4 微信回推都靠它；挂起不算终态）
+        if (!"WAITING_APPROVAL".equals(status)) {
+            events.publishEvent(new RunFinishedEvent(runId, sessionId, status));
+        }
     }
 
     // ------------------------------------------------------------------ pump
@@ -461,7 +526,7 @@ public class RunService {
         return Map.of(
                 "maxSteps", props.getRun().getMaxSteps(),
                 "timeoutSec", props.getRun().getTimeoutSec(),
-                "maxTokens", 32768);
+                "maxTokens", props.getRun().getMaxTokens());
     }
 
     private static String shortText(Object value, int max) {
@@ -470,6 +535,14 @@ public class RunService {
         }
         String text = String.valueOf(value).replace('\n', ' ');
         return text.length() <= max ? text : text.substring(0, max) + "…";
+    }
+
+    private static String text(Object value) {
+        return value == null ? "" : String.valueOf(value).trim();
+    }
+
+    private static Long longValue(Object value) {
+        return value instanceof Number number ? number.longValue() : null;
     }
 
     private static int intOf(Object value) {

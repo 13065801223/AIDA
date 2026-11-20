@@ -18,7 +18,18 @@ public final class ToolPolicy {
             Map.entry("clipboard_set", new Decision(PermissionLevel.ALLOW, "写剪贴板（瞬时可逆）")),
             Map.entry("open_app", new Decision(PermissionLevel.ALLOW, "打开应用")),
             Map.entry("close_app", new Decision(PermissionLevel.CONFIRM, "结束进程")),
-            Map.entry("system_info", new Decision(PermissionLevel.ALLOW, "查询系统信息"))
+            Map.entry("system_info", new Decision(PermissionLevel.ALLOW, "查询系统信息")),
+            // M2：清单只改 agent 状态；bash_output 只读日志
+            Map.entry("todo_write", new Decision(PermissionLevel.ALLOW, "会话内任务清单（只改 agent 状态）")),
+            Map.entry("bash_output", new Decision(PermissionLevel.ALLOW, "读取后台命令输出")),
+            // 浏览器：导航/读取/截图放行；点击与填写会触发提交，必须确认
+            Map.entry("browser_open", new Decision(PermissionLevel.ALLOW, "打开网页")),
+            Map.entry("browser_goto", new Decision(PermissionLevel.ALLOW, "网页跳转")),
+            Map.entry("browser_extract", new Decision(PermissionLevel.ALLOW, "读取网页正文")),
+            Map.entry("browser_screenshot", new Decision(PermissionLevel.ALLOW, "网页截图")),
+            Map.entry("browser_close", new Decision(PermissionLevel.ALLOW, "关闭浏览器")),
+            Map.entry("browser_click", new Decision(PermissionLevel.CONFIRM, "点击网页元素（可能触发提交/下单/发送）")),
+            Map.entry("browser_fill", new Decision(PermissionLevel.CONFIRM, "填写网页表单（可能包含账号密码）"))
     );
 
     private ToolPolicy() {

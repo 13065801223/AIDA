@@ -29,6 +29,16 @@ class ModelSpec:
     api_key: str = ""
     temperature: float = 0.3
     max_tokens: int = 0
+    # M3.5：图片能力。由 backend 读 model_provider.extra.vision 后下发。
+    #   vision=True           → 明确支持（P-1 探测或人工标记）
+    #   vision_state=""       → 未确认：**照常发图**，由厂商端点裁决（400 也比"功能被禁用"好）
+    #   vision_state=UNSUPPORTED → 才降级成文本说明
+    vision: bool = False
+    vision_state: str = ""
+
+    @property
+    def supports_images(self) -> bool:
+        return self.vision or not self.vision_state
 
     @classmethod
     def from_payload(cls, payload: dict | None) -> "ModelSpec":
@@ -46,6 +56,8 @@ class ModelSpec:
             api_key=api_key,
             temperature=float(settings.llm_temperature if temperature is None else temperature),
             max_tokens=int(max_tokens or settings.llm_max_tokens or 0),
+            vision=bool(data.get("vision")),
+            vision_state=str(data.get("visionState") or "").upper(),
         )
 
     def masked(self) -> str:

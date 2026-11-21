@@ -1,12 +1,98 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
-import { ElMessage } from 'element-plus'
-import { createModel, listModels, updateModel, type ModelRequest, type ModelView } from '@/run/api'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import {
+  createModel,
+  deleteModel,
+  listModels,
+  markModelVision,
+  probeModel,
+  updateModel,
+  type ModelRequest,
+  type ModelView,
+} from '@/run/api'
 
 const models = ref<ModelView[]>([])
 const loading = ref(false)
 const saving = ref(false)
 const editingId = ref('')
+// 正在探测的行 id（按钮 loading）
+const probing = ref('')
+
+const VISION_OPTIONS = [
+  { label: '未检测', value: '' },
+  { label: '支持图片', value: 'SUPPORTED' },
+  { label: '仅图片（与工具冲突）', value: 'VISION_ONLY' },
+  { label: '不支持图片', value: 'UNSUPPORTED' },
+]
+const VISION_TAG: Record<string, 'success' | 'warning' | 'danger'> = {
+  SUPPORTED: 'success',
+  VISION_ONLY: 'warning',
+  UNSUPPORTED: 'danger',
+}
+const VISION_TEXT: Record<string, string> = {
+  SUPPORTED: '支持',
+  VISION_ONLY: '仅图片',
+  UNSUPPORTED: '不支持',
+}
+
+/**
+ * 探测图片能力：后端用这张模型自己的 baseUrl/apiKey 发一次"读图上字符"的小请求。
+ * 结论明确才写库；UNKNOWN 只提示原因，不动已有标记。
+ */
+async function probe(row: ModelView) {
+  probing.value = row.id
+  try {
+    const result = await probeModel(row.id)
+    if (result.state === 'UNKNOWN') {
+      ElMessage.warning(`未能判定（${result.detail}）`)
+    } else {
+      ElMessage.success(result.detail)
+    }
+    await load()
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : String(error))
+  } finally {
+    probing.value = ''
+  }
+}
+
+/**
+ * 删除（软删）：列表不再显示，数据仍在库里可恢复。
+ * 删的正好是默认模型时，后端会退化成"第一个启用的 chat 模型"，不会让聊天不可用。
+ */
+async function remove(row: ModelView) {
+  try {
+    await ElMessageBox.confirm(
+      `删除「${row.name}」？这是软删除：列表里不再显示，数据仍留在库里可恢复。`,
+      '删除模型',
+      { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  try {
+    await deleteModel(row.id)
+    ElMessage.success('已删除（软删除）')
+    if (editingId.value === row.id) {
+      resetForm()
+    }
+    await load()
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : String(error))
+  }
+}
+
+/** 手工标记：给"探测判不准但我知道它支持"的情况留一个出口；清空 = 回到未检测。 */
+async function markVision(row: ModelView, value: string) {
+  try {
+    await markModelVision(row.id, value)
+    ElMessage.success(value ? '已标记' : '已清除标记，下次打开聊天页会重新检测')
+    await load()
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : String(error))
+  }
+}
 
 const form = reactive<ModelRequest & { apiKey: string }>({
   name: '主模型',
@@ -102,7 +188,10 @@ onMounted(load)
   <div class="settings">
     <header class="settings__head">
       <h2>模型配置</h2>
-      <p>只支持 OpenAI 兼容协议：填 baseUrl / apiKey / model 三项即可。密钥加密存储，接口只回脱敏值。</p>
+      <p>
+        只支持 OpenAI 兼容协议：填 baseUrl / apiKey / model 三项即可。密钥加密存储，接口只回脱敏值。
+        「图片能力」点「检测」会用这个模型自己的端点发一次小请求判定；换模型或换 baseUrl 后会自动作废旧结论。
+      </p>
     </header>
 
     <el-table :data="models" v-loading="loading" size="small" class="settings__table">
@@ -126,9 +215,47 @@ onMounted(load)
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="90">
+      <el-table-column label="图片能力" width="180">
+        <template #default="{ row }">
+          <template v-if="row.purpose === 'chat'">
+            <el-select
+              :model-value="row.visionState || ''"
+              size="small"
+              class="settings__vision"
+              @change="(value: string) => markVision(row, value)"
+            >
+              <el-option
+                v-for="option in VISION_OPTIONS"
+                :key="option.value"
+                :label="option.label"
+                :value="option.value"
+              />
+            </el-select>
+            <el-tag
+              v-if="row.visionState"
+              :type="VISION_TAG[row.visionState] || 'info'"
+              size="small"
+              effect="plain"
+            >
+              {{ VISION_TEXT[row.visionState] || row.visionState }}
+            </el-tag>
+          </template>
+          <span v-else class="settings__muted">—</span>
+        </template>
+      </el-table-column>
+      <el-table-column label="操作" width="210">
         <template #default="{ row }">
           <el-button text size="small" type="primary" @click="applyEdit(row)">编辑</el-button>
+          <el-button
+            v-if="row.purpose === 'chat'"
+            text
+            size="small"
+            :loading="probing === row.id"
+            @click="probe(row)"
+          >
+            检测
+          </el-button>
+          <el-button text size="small" type="danger" @click="remove(row)">删除</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -234,5 +361,14 @@ onMounted(load)
 code {
   font-family: 'Cascadia Mono', Consolas, monospace;
   font-size: 12px;
+}
+
+.settings__vision {
+  width: 110px;
+  margin-right: 6px;
+}
+
+.settings__muted {
+  color: #9ca3af;
 }
 </style>

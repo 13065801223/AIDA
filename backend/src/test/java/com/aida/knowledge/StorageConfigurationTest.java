@@ -70,7 +70,8 @@ class StorageConfigurationTest {
                 propsWithEndpoint("localhost:9000", "key", "secret"));
         FileService service = new FileService(storage, mock(FileObjectMapper.class),
                 mock(KbDocumentMapper.class), mock(SoftDeleteService.class),
-                propsWithEndpoint("localhost:9000", "key", "secret"), mock(TaskBus.class));
+                propsWithEndpoint("localhost:9000", "key", "secret"), mock(TaskBus.class),
+                mock(org.springframework.context.ApplicationEventPublisher.class));
 
         assertThatThrownBy(() -> service.presign("alice",
                 new FileDtos.PresignRequest("a.md", 10, "text/markdown", "")))

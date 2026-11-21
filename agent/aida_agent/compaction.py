@@ -52,29 +52,100 @@ def transcript_dir() -> Path:
 
 _CJK = re.compile(r"[\u3400-\u9fff\u3000-\u303f\uff00-\uffef]")
 
+# 图片在"文本化"时的占位：既用于摘要/转录，也用于 token 估算
+_IMAGE_PLACEHOLDER = "[图片]"
+
+
+def _tokens_of_text(text: str) -> int:
+    cjk = len(_CJK.findall(text))
+    return cjk + int((len(text) - cjk) / 3.5)
+
 
 def estimate_tokens(messages: list[BaseMessage]) -> int:
     """粗估 token：CJK 按 1 字 1 token，其余按 3.5 字符 1 token。
 
     不引 tiktoken：它按 OpenAI 编码表算，对国产模型本来就不准，
     而这里只需要一个稳定的量级判断（阈值 70%）。
+
+    M3.5：图片按固定 1200/张计（``attachment_image_tokens``）。
+    不这么做的话，一张 1.5MB 的图会按 base64 的 200 万字符算成 57 万 token，
+    token_guard 每轮都会触发全量压缩——功能看起来"莫名变慢"，实际是估算错了对象。
     """
     total = 0
     for message in messages:
-        text = _text_of(message)
-        cjk = len(_CJK.findall(text))
-        total += cjk + int((len(text) - cjk) / 3.5) + 4
+        content = message.content
+        if isinstance(content, list):
+            texts: list[str] = []
+            images = 0
+            for part in content:
+                if isinstance(part, str):
+                    texts.append(part)
+                elif isinstance(part, dict):
+                    if part.get("type") == "text":
+                        texts.append(str(part.get("text") or ""))
+                    elif part.get("type") == "image_url":
+                        images += 1
+            total += (_tokens_of_text("".join(texts))
+                      + images * settings.attachment_image_tokens + 4)
+        else:
+            total += _tokens_of_text(_text_of(message)) + 4
     return total
 
 
 def _text_of(message: BaseMessage) -> str:
+    """消息的纯文本形态。
+
+    图片一律降级成 ``[图片]``：这个函数同时供转录落盘与摘要提示使用，
+    把 base64 原样写进去会让 transcript 变成几 MB、让摘要请求直接超限。
+    """
     content = message.content
     if isinstance(content, str):
         return content
     if isinstance(content, list):
-        return "".join(part if isinstance(part, str) else json.dumps(part, ensure_ascii=False, default=str)
-                       for part in content)
+        parts: list[str] = []
+        for part in content:
+            if isinstance(part, str):
+                parts.append(part)
+            elif isinstance(part, dict):
+                if part.get("type") == "text":
+                    parts.append(str(part.get("text") or ""))
+                elif part.get("type") == "image_url":
+                    parts.append(_IMAGE_PLACEHOLDER)
+                else:
+                    parts.append(json.dumps(part, ensure_ascii=False, default=str))
+            else:
+                parts.append(str(part))
+        return "".join(parts)
     return str(content)
+
+
+def _has_image(message: BaseMessage) -> bool:
+    content = message.content
+    return isinstance(content, list) and any(
+        isinstance(part, dict) and part.get("type") == "image_url" for part in content)
+
+
+def strip_historical_images(messages: list[BaseMessage]) -> list[BaseMessage]:
+    """历史消息里的图片降级成占位文本（M3.5 验收 5：第 2 轮不重发图片）。
+
+    只保留**最后一条 user 消息**的图片：本轮要靠它回答。
+    更早的图片一律换成 ``[图片]``——同一张图每轮重发一次，等于每轮多付一次
+    图片 token，且随轮次线性增长，长会话会在第 5 轮左右直接撞上下文上限。
+
+    返回值是新列表（需要替换掉 state 里的旧消息，``add_messages`` 按 id 覆盖）。
+    文本 part 里已经有 ``[图片 1：文件名]``，所以降级后仍能说清"哪张图"。
+    """
+    last_human = -1
+    for index, message in enumerate(messages):
+        if isinstance(message, HumanMessage):
+            last_human = index
+    result: list[BaseMessage] = []
+    for index, message in enumerate(messages):
+        if index == last_human or not _has_image(message):
+            result.append(message)
+            continue
+        result.append(message.model_copy(update={"content": _text_of(message)}))
+    return result
 
 
 def _safe_name(raw: str) -> str:

@@ -17,6 +17,7 @@ import { applyRunEvent, itemsFromMessages, localNotice, type ChatItem } from './
 import { openRunStream } from './sse'
 import { listBgTasks, listTodos, type BgTaskView, type TodoItem } from '@/task/api'
 import { listCitations, type Citation } from '@/knowledge/api'
+import type { ChatAttachment } from '@/chat/attachments'
 
 type RunStatus = 'IDLE' | 'RUNNING' | 'WAITING_APPROVAL' | 'COMPLETED' | 'FAILED' | 'CANCELLED'
 
@@ -159,9 +160,16 @@ export const useChatStore = defineStore('chat', {
     },
 
     // ---------------------------------------------------------------- 发送
-    async send(text: string) {
+    /**
+     * 发一条消息。
+     *
+     * `attachments` 是**已上传完成**的附件（fileId 必须有）。上传与发送分开，
+     * 是因为"传一半断了"和"消息发不出去"是两种失败，提示与重试都不同。
+     */
+    async send(text: string, attachments: ChatAttachment[] = []) {
       const content = text.trim()
-      if (!content || this.busy) {
+      const ready = attachments.filter((item) => item.status === 'ready' && item.fileId)
+      if ((!content && ready.length === 0) || this.busy) {
         return false
       }
       if (!this.currentSessionId) {
@@ -171,10 +179,35 @@ export const useChatStore = defineStore('chat', {
       this.error = ''
       this.errorCode = 0
       try {
-        const result = await sendMessage(this.currentSessionId, content)
+        const result = await sendMessage(this.currentSessionId, content, ready.map((item) => ({
+          fileId: item.fileId as string,
+          kind: item.kind,
+          caption: item.caption || undefined,
+        })))
         this.items = [
           ...this.items,
-          { kind: 'message', key: `local-${result.userMessageId}`, role: 'user', content, streaming: false },
+          {
+            kind: 'message',
+            key: `local-${result.userMessageId}`,
+            role: 'user',
+            content,
+            streaming: false,
+            attachments: ready.length
+              ? ready.map((item, index) => ({
+                id: item.key,
+                kind: item.kind,
+                name: item.name,
+                mime: item.mime || null,
+                sizeBytes: item.sizeBytes,
+                width: null,
+                height: null,
+                pageCount: null,
+                caption: item.caption || null,
+                sortNo: index,
+                previewUrl: item.previewUrl,
+              }))
+              : undefined,
+          },
         ]
         this.currentRunId = result.runId
         this.lastSeq = 0

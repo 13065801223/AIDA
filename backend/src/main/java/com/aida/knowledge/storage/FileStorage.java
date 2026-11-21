@@ -36,6 +36,17 @@ public interface FileStorage {
     /** 对象实际大小（字节）；不存在返回 -1。 */
     long sizeOf(String objectKey);
 
+    /**
+     * 只读对象的前 {@code maxBytes} 字节（魔数校验用）。
+     *
+     * <p>为什么不让上层 {@code materialize} 再读：一个 20MB 的 xlsx 只为了看
+     * 前 4 个字节就完整下载一遍，既慢又占磁盘。MinIO 走 Range 请求，本地盘走
+     * 普通输入流——语义一致，代价差两个数量级。</p>
+     *
+     * @return 实际读到的字节（可能少于 {@code maxBytes}）；对象不存在返回空数组
+     */
+    byte[] readHead(String objectKey, int maxBytes);
+
     /** 临时下载 URL（默认有效期由调用方给）。 */
     String presignedDownloadUrl(String objectKey, String fileName, int ttlSec);
 

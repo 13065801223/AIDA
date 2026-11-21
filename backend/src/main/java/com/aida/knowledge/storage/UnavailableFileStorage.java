@@ -56,6 +56,11 @@ public class UnavailableFileStorage implements FileStorage {
     }
 
     @Override
+    public byte[] readHead(String objectKey, int maxBytes) {
+        throw unavailable();
+    }
+
+    @Override
     public String presignedDownloadUrl(String objectKey, String fileName, int ttlSec) {
         throw unavailable();
     }

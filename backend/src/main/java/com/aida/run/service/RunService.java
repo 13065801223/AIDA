@@ -2,7 +2,9 @@ package com.aida.run.service;
 
 import com.aida.agent.AgentClient;
 import com.aida.agent.AgentEvent;
+import com.aida.chat.service.AttachmentService;
 import com.aida.chat.service.ConversationService;
+import com.aida.chat.store.ChatAttachmentEntity;
 import com.aida.chat.store.ChatMessageEntity;
 import com.aida.chat.store.ChatSessionEntity;
 import com.aida.common.BizException;
@@ -66,6 +68,7 @@ public class RunService {
     private final RunEventBus bus;
     private final com.aida.run.service.RunEventWriter eventWriter;
     private final ConversationService conversations;
+    private final AttachmentService attachments;
     private final ModelProviderService models;
     private final SessionLocks locks;
     private final LocalEndpoint localEndpoint;
@@ -78,7 +81,8 @@ public class RunService {
 
     public RunService(AidaProperties props, AgentClient agentClient, RunChannelRegistry registry,
                       RunRepository repository, RunEventBus bus, RunEventWriter eventWriter,
-                      ConversationService conversations, ModelProviderService models,
+                      ConversationService conversations, AttachmentService attachments,
+                      ModelProviderService models,
                       SessionLocks locks, LocalEndpoint localEndpoint,
                       TodoService todos, BgTaskService bgTasks, ToolCallService toolCalls,
                       CancelSignal cancelSignal, ApplicationEventPublisher events,
@@ -90,6 +94,7 @@ public class RunService {
         this.bus = bus;
         this.eventWriter = eventWriter;
         this.conversations = conversations;
+        this.attachments = attachments;
         this.models = models;
         this.locks = locks;
         this.localEndpoint = localEndpoint;
@@ -111,10 +116,14 @@ public class RunService {
                                  String decision, String inputDigest, String comment) {
     }
 
-    public StartResult start(String sessionId, String text, String user, String traceId) {
-        if (text == null || text.isBlank()) {
+    public StartResult start(String sessionId, String text, List<AttachmentService.Input> attachmentInputs,
+                             String user, String traceId) {
+        boolean hasText = text != null && !text.isBlank();
+        List<AttachmentService.Input> inputs = attachmentInputs == null ? List.of() : attachmentInputs;
+        if (!hasText && inputs.isEmpty()) {
             throw new BizException(ErrorCode.MESSAGE_EMPTY);
         }
+        String prompt = hasText ? text : "";
         ChatSessionEntity session = conversations.requireSession(sessionId, user);
         if (!locks.tryAcquire(sessionId)) {
             throw new BizException(ErrorCode.RUN_BUSY);
@@ -125,8 +134,10 @@ public class RunService {
             // 历史必须在写入本轮用户消息之前快照，否则 agent 拿到的 history 会重复最后一句
             List<Map<String, Object>> history = historyOf(sessionId);
             ChatMessageEntity userMessage = conversations.appendMessage(
-                    sessionId, null, "user", text, "text", 0, 0);
-            conversations.touchSession(sessionId, text);
+                    sessionId, null, "user", prompt, inputs.isEmpty() ? "text" : "text+attachment", 0, 0);
+            // 附件必须挂在 messageId 上：它是"这条消息带了什么"的唯一凭据
+            List<ChatAttachmentEntity> bound = attachments.bind(userMessage.getId(), user, inputs);
+            conversations.touchSession(sessionId, hasText ? prompt : attachments.titleHint(bound));
 
             String runId = Ulid.next();
             repository.createRun(runId, sessionId, session.getEntry(), model.model(), traceId, user);
@@ -137,7 +148,11 @@ public class RunService {
             body.put("sessionId", sessionId);
             body.put("threadId", sessionId);
             body.put("entry", session.getEntry());
-            body.put("input", Map.of("type", "user_message", "text", text));
+            Map<String, Object> input = new LinkedHashMap<>();
+            input.put("type", "user_message");
+            input.put("text", prompt);
+            input.put("attachments", attachmentPayload(bound));
+            body.put("input", input);
             body.put("history", history);
             body.put("model", modelPayload(model));
             body.put("policy", policySnapshot(session.getEntry()));
@@ -260,7 +275,8 @@ public class RunService {
             throw new BizException(ErrorCode.BAD_REQUEST, "找不到可重跑的用户输入");
         }
         log.info("重跑 run：from={} session={}", runId, sessionId);
-        return start(sessionId, prompt, user, traceId);
+        // 附件不重放：它已经绑在原来那条消息上，历史里会以占位符出现
+        return start(sessionId, prompt, List.of(), user, traceId);
     }
 
     /**
@@ -517,12 +533,45 @@ public class RunService {
     // ------------------------------------------------------------------ 辅助
 
     private List<Map<String, Object>> historyOf(String sessionId) {
+        List<ChatMessageEntity> rows = conversations.recentHistory(sessionId, HISTORY_LIMIT);
+        // 历史里的附件降级成占位符（P1）：重发图片 base64 等于每轮烧穿上下文
+        Map<String, List<ChatAttachmentEntity>> grouped = attachments.byMessageIds(
+                rows.stream().map(ChatMessageEntity::getId).toList());
         List<Map<String, Object>> history = new ArrayList<>();
-        for (ChatMessageEntity message : conversations.recentHistory(sessionId, HISTORY_LIMIT)) {
-            history.add(Map.of("role", message.getRole(), "content",
-                    message.getContent() == null ? "" : message.getContent()));
+        for (ChatMessageEntity message : rows) {
+            String content = message.getContent() == null ? "" : message.getContent();
+            String placeholders = attachments.placeholderText(
+                    grouped.getOrDefault(message.getId(), List.of()));
+            if (!placeholders.isEmpty()) {
+                content = content.isBlank() ? placeholders : content + "\n" + placeholders;
+            }
+            history.add(Map.of("role", message.getRole(), "content", content));
         }
         return history;
+    }
+
+    /**
+     * 附件元数据（不叫"内容"）：字节由 agent 通过 {@code /internal/v1/files/{id}/content} 现取。
+     *
+     * <p>为什么不在这一步 base64：一条消息最多 4 个附件、单个 20MB，
+     * 塞进 run 请求就是把 Java 堆和 agent 内存一起押上。</p>
+     */
+    private List<Map<String, Object>> attachmentPayload(List<ChatAttachmentEntity> rows) {
+        if (rows == null || rows.isEmpty()) {
+            return List.of();
+        }
+        List<Map<String, Object>> payload = new ArrayList<>(rows.size());
+        for (ChatAttachmentEntity row : rows) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("fileId", row.getFileId());
+            item.put("kind", row.getKind());
+            item.put("name", row.getName());
+            item.put("mime", row.getMime() == null ? "" : row.getMime());
+            item.put("sizeBytes", row.getSizeBytes() == null ? 0 : row.getSizeBytes());
+            item.put("caption", row.getCaption() == null ? "" : row.getCaption());
+            payload.add(item);
+        }
+        return payload;
     }
 
     private Map<String, Object> modelPayload(ModelProviderService.RuntimeModel model) {
@@ -532,6 +581,13 @@ public class RunService {
         payload.put("model", model.model());
         payload.put("temperature", model.temperature());
         payload.put("maxTokens", model.maxTokens());
+        // P3：能力随模型下发。
+        // visionUnconfirmed 单独给一个标志：**没探测过 ≠ 不支持**，
+        // 后者会让"刚换成多模态模型"的用户发不出图（最容易被误解成功能坏了）。
+        // 所以只在明确 UNSUPPORTED 时才让 agent 降级，未确认时照常发图。
+        payload.put("vision", model.supportsVision());
+        payload.put("visionState", model.visionState() == null ? "" : model.visionState());
+        payload.put("visionUnconfirmed", model.visionState() == null);
         return payload;
     }
 

@@ -18,7 +18,10 @@ import org.springframework.stereotype.Service;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 
 /**
  * 模型供应商配置（SPEC §3.4 + §9.3）。
@@ -35,18 +38,26 @@ public class ModelProviderService {
 
     private static final Logger log = LoggerFactory.getLogger(ModelProviderService.class);
 
+    /** P-1 的三态结论：写入 {@code model_provider.extra.vision}。 */
+    public static final String SUPPORTED = "SUPPORTED";
+    public static final String VISION_ONLY = "VISION_ONLY";
+    public static final String UNSUPPORTED = "UNSUPPORTED";
+
     private final ModelProviderMapper mapper;
     private final CryptoService cryptoService;
     private final SoftDeleteService softDeleteService;
     private final com.aida.config.AidaProperties props;
+    private final com.fasterxml.jackson.databind.ObjectMapper objectMapper;
 
     public ModelProviderService(ModelProviderMapper mapper, CryptoService cryptoService,
                                 SoftDeleteService softDeleteService,
-                                com.aida.config.AidaProperties props) {
+                                com.aida.config.AidaProperties props,
+                                com.fasterxml.jackson.databind.ObjectMapper objectMapper) {
         this.mapper = mapper;
         this.cryptoService = cryptoService;
         this.softDeleteService = softDeleteService;
         this.props = props;
+        this.objectMapper = objectMapper;
     }
 
     // ------------------------------------------------------------------ 读
@@ -66,6 +77,7 @@ public class ModelProviderService {
                 Boolean.TRUE.equals(entity.getEnabled()),
                 // apiKey 只回脱敏值：明文与密文都不出现在任何响应里
                 maskKey(entity),
+                visionStateOf(entity),
                 entity.getCreatedAt(), entity.getUpdatedAt());
     }
 
@@ -112,6 +124,10 @@ public class ModelProviderService {
         ModelProviderEntity entity = requireById(id);
         String oldAad = aad(entity.getId(), entity.getBaseUrl());
         String newBaseUrl = request.baseUrl() == null ? entity.getBaseUrl() : request.baseUrl();
+        // 能力结论只对"那个模型 + 那个端点"成立：换模型名或换地址就必须作废，
+        // 否则"从纯文本模型换成多模态模型"还会带着上一行的 UNSUPPORTED，用户以为功能坏了
+        boolean targetChanged = (request.model() != null && !request.model().equals(entity.getModel()))
+                || !newBaseUrl.equals(entity.getBaseUrl());
 
         entity.setName(request.name() == null ? entity.getName() : request.name());
         entity.setPurpose(defaultIfBlank(request.purpose(), entity.getPurpose()));
@@ -140,6 +156,12 @@ public class ModelProviderService {
             String plain = keyChanged ? newKey : cryptoService.decrypt(entity.getApiKeyEnc(), oldAad);
             entity.setApiKeyEnc(cryptoService.encrypt(plain, aad(entity.getId(), newBaseUrl)));
         }
+        if (targetChanged) {
+            Map<String, Object> extra = readExtra(entity.getExtra());
+            extra.remove("vision");
+            extra.remove("visionCheckedAt");
+            entity.setExtra(extra.isEmpty() ? null : writeExtra(extra));
+        }
         entity.setUpdatedAt(LocalDateTime.now(ZoneOffset.UTC));
         mapper.updateById(entity);
 
@@ -153,6 +175,30 @@ public class ModelProviderService {
     public void delete(String id, String operator) {
         requireById(id);
         softDeleteService.markDeleted(SoftDeleteTable.MODEL_PROVIDER, id, operator);
+        log.info("模型已软删：id={} operator={}", id, operator);
+    }
+
+    /**
+     * 切换"当前对话使用"的模型：设为默认，并顺带启用
+     * （选了却被 enabled=false 挡住，是最容易让人以为切换没生效的坑）。
+     *
+     * <p>只允许 chat 用途：embedding 模型被设成默认会污染 {@code resolveForRun} 的选择。</p>
+     */
+    public ModelProviderEntity activate(String id) {
+        ModelProviderEntity entity = requireById(id);
+        if (!"chat".equalsIgnoreCase(entity.getPurpose())) {
+            throw new BizException(ErrorCode.BAD_REQUEST,
+                    "只有 chat 用途的模型可以作为当前对话模型");
+        }
+        ModelProviderEntity patch = new ModelProviderEntity();
+        patch.setId(id);
+        patch.setDefaultProvider(true);
+        patch.setEnabled(true);
+        patch.setUpdatedAt(LocalDateTime.now(ZoneOffset.UTC));
+        mapper.updateById(patch);
+        clearOtherDefaults(id);
+        log.info("当前对话模型已切换：id={} model={} enabled={}", id, entity.getModel(), entity.getEnabled());
+        return entity;
     }
 
     // ------------------------------------------------------------------ 运行时
@@ -164,23 +210,118 @@ public class ModelProviderService {
      * {@code MODEL_NOT_CONFIGURED}，让前端跳到设置页，而不是等到 agent 报 500。</p>
      */
     public RuntimeModel resolveForRun() {
-        ModelProviderEntity entity = mapper.selectOne(Wrappers.<ModelProviderEntity>lambdaQuery()
-                .eq(ModelProviderEntity::getEnabled, true)
-                .eq(ModelProviderEntity::getPurpose, "chat")
-                .orderByDesc(ModelProviderEntity::getDefaultProvider)
-                .orderByAsc(ModelProviderEntity::getCreatedAt)
-                .last("LIMIT 1"));
+        ModelProviderEntity entity = activeChatEntity();
         if (entity == null) {
             throw new BizException(ErrorCode.MODEL_NOT_CONFIGURED);
         }
         String apiKey = cryptoService.decrypt(entity.getApiKeyEnc(), aad(entity.getId(), entity.getBaseUrl()));
         return new RuntimeModel(entity.getId(), entity.getBaseUrl(), apiKey, entity.getModel(),
                 entity.getTemperature() == null ? 0.3 : entity.getTemperature().doubleValue(),
-                entity.getMaxTokens() == null ? 0 : entity.getMaxTokens());
+                entity.getMaxTokens() == null ? 0 : entity.getMaxTokens(),
+                visionStateOf(entity));
     }
 
-    public record RuntimeModel(String id, String baseUrl, String apiKey, String model,
-                               double temperature, int maxTokens) {
+    /**
+     * 按 id 取运行时模型参数（解密后只在内存里），给能力探测用。
+     *
+     * <p>与 {@link #resolveForRun()} 的区别：这个按 id 取，不看默认标记——
+     * 用户可能在设置页对"非默认"的那一行点"检测图片能力"。</p>
+     */
+    public RuntimeModel runtimeOf(String id) {
+        ModelProviderEntity entity = requireById(id);
+        String apiKey = cryptoService.decrypt(entity.getApiKeyEnc(), aad(entity.getId(), entity.getBaseUrl()));
+        return new RuntimeModel(entity.getId(), entity.getBaseUrl(), apiKey, entity.getModel(),
+                entity.getTemperature() == null ? 0.3 : entity.getTemperature().doubleValue(),
+                entity.getMaxTokens() == null ? 0 : entity.getMaxTokens(),
+                visionStateOf(entity));
+    }
+
+    private ModelProviderEntity activeChatEntity() {
+        return mapper.selectOne(Wrappers.<ModelProviderEntity>lambdaQuery()
+                .eq(ModelProviderEntity::getEnabled, true)
+                .eq(ModelProviderEntity::getPurpose, "chat")
+                .orderByDesc(ModelProviderEntity::getDefaultProvider)
+                .orderByAsc(ModelProviderEntity::getCreatedAt)
+                .last("LIMIT 1"));
+    }
+
+    /**
+     * 当前生效的 chat 模型能力（M3.5 P3）：前端据此决定"图片入口是否可用"。
+     *
+     * <p>不受权、不返回密钥：只有 model 名与 vision 结论。</p>
+     */
+    public record ActiveModel(String id, String model, boolean vision, String visionState) {
+    }
+
+    public ActiveModel activeModel() {
+        ModelProviderEntity entity = activeChatEntity();
+        if (entity == null) {
+            return null;
+        }
+        String state = visionStateOf(entity);
+        return new ActiveModel(entity.getId(), entity.getModel(), supportsVision(state), state);
+    }
+
+    /**
+     * 写入能力探测结论（P-1）。
+     *
+     * <p>只合并 {@code extra} 里的 {@code vision} 与探测时间，不动其它键——
+     * 这个字段以后可能还放上下文长度、是否支持 JSON mode 之类的事实。</p>
+     */
+    public ModelProviderEntity updateCapability(String id, String vision) {
+        String state = vision == null ? "" : vision.trim().toUpperCase(Locale.ROOT);
+        if (!state.isEmpty() && !SUPPORTED.equals(state) && !VISION_ONLY.equals(state)
+                && !UNSUPPORTED.equals(state)) {
+            throw new BizException(ErrorCode.BAD_REQUEST,
+                    "vision 只能是 SUPPORTED / VISION_ONLY / UNSUPPORTED（空 = 清除标记）");
+        }
+        ModelProviderEntity entity = requireById(id);
+        Map<String, Object> extra = readExtra(entity.getExtra());
+        if (state.isEmpty()) {
+            // 清除标记：改回"未探测"，下次打开聊天页会重新自动探测
+            extra.remove("vision");
+            extra.remove("visionCheckedAt");
+        } else {
+            extra.put("vision", state);
+            extra.put("visionCheckedAt", LocalDateTime.now(ZoneOffset.UTC).toString());
+        }
+        entity.setExtra(extra.isEmpty() ? null : writeExtra(extra));
+        entity.setUpdatedAt(LocalDateTime.now(ZoneOffset.UTC));
+        mapper.updateById(entity);
+        log.info("模型能力已更新：id={} vision={}", id, state.isEmpty() ? "(清除)" : state);
+        return entity;
+    }
+
+    /** 三态里只有前两种算"明确支持"；缺失表示"未确认"——是否发图由 agent 决定（未确认照常发）。 */
+    private static boolean supportsVision(String state) {
+        return SUPPORTED.equals(state) || VISION_ONLY.equals(state);
+    }
+
+    private String visionStateOf(ModelProviderEntity entity) {
+        return readExtra(entity.getExtra()).get("vision") instanceof String value ? value : null;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> readExtra(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return new LinkedHashMap<>();
+        }
+        try {
+            Map<String, Object> parsed = objectMapper.readValue(raw, Map.class);
+            return parsed == null ? new LinkedHashMap<>() : new LinkedHashMap<>(parsed);
+        } catch (Exception ex) {
+            // 脏数据不能让整个模型列表 500：记一条日志，按"没有额外能力"处理
+            log.warn("模型 extra 不是合法 JSON，已忽略：{}", ex.toString());
+            return new LinkedHashMap<>();
+        }
+    }
+
+    private String writeExtra(Map<String, Object> extra) {
+        try {
+            return objectMapper.writeValueAsString(extra);
+        } catch (Exception ex) {
+            throw new BizException(ErrorCode.SYSTEM_ERROR, "写入模型能力失败：" + ex.getMessage());
+        }
     }
 
     /**
@@ -201,14 +342,29 @@ public class ModelProviderService {
                 .last("LIMIT 1"));
         if (entity != null) {
             String apiKey = cryptoService.decrypt(entity.getApiKeyEnc(), aad(entity.getId(), entity.getBaseUrl()));
-            return new RuntimeModel(entity.getId(), entity.getBaseUrl(), apiKey, entity.getModel(), 0, 0);
+            return new RuntimeModel(entity.getId(), entity.getBaseUrl(), apiKey, entity.getModel(), 0, 0, null);
         }
         com.aida.config.AidaProperties.Embedding fallback = props.getKnowledge().getEmbedding();
         if (fallback != null && fallback.getModel() != null && !fallback.getModel().isBlank()) {
             return new RuntimeModel(null, fallback.getBaseUrl(), fallback.getApiKey(),
-                    fallback.getModel(), 0, 0);
+                    fallback.getModel(), 0, 0, null);
         }
         return null;
+    }
+
+    /**
+     * 一次 run 使用的模型参数（解密后只在内存里）。
+     *
+     * @param visionState P-1 探测结论：SUPPORTED / VISION_ONLY / UNSUPPORTED / null（没探测过）
+     */
+    public record RuntimeModel(String id, String baseUrl, String apiKey, String model,
+                               double temperature, int maxTokens, String visionState) {
+
+        /** 只有 SUPPORTED / VISION_ONLY 能内联图片；没探测过按不支持处理（宁可不发）。 */
+        public boolean supportsVision() {
+            return ModelProviderService.SUPPORTED.equals(visionState)
+                    || ModelProviderService.VISION_ONLY.equals(visionState);
+        }
     }
 
     private ModelProviderEntity requireById(String id) {

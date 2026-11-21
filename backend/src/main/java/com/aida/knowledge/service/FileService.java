@@ -3,10 +3,12 @@ package com.aida.knowledge.service;
 import com.aida.common.BizException;
 import com.aida.common.ErrorCode;
 import com.aida.common.Ulid;
+import com.aida.common.event.FileCompletedEvent;
 import com.aida.common.softdelete.SoftDeleteService;
 import com.aida.common.softdelete.SoftDeleteTable;
 import com.aida.config.AidaProperties;
 import com.aida.knowledge.api.dto.FileDtos;
+import com.aida.knowledge.domain.FileSignature;
 import com.aida.knowledge.storage.FileStorage;
 import com.aida.knowledge.store.FileObjectEntity;
 import com.aida.knowledge.store.FileObjectMapper;
@@ -17,7 +19,9 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -48,22 +52,29 @@ public class FileService {
 
     private static final DateTimeFormatter MONTH = DateTimeFormatter.ofPattern("yyyyMM");
 
+    /** 上传用途（V6）：知识库 / 聊天附件。 */
+    public static final String PURPOSE_KB = "KB";
+    public static final String PURPOSE_CHAT = "CHAT";
+
     private final FileStorage storage;
     private final FileObjectMapper files;
     private final com.aida.knowledge.store.KbDocumentMapper documents;
     private final SoftDeleteService softDelete;
     private final AidaProperties props;
     private final TaskBus bus;
+    private final org.springframework.context.ApplicationEventPublisher events;
 
     public FileService(FileStorage storage, FileObjectMapper files,
                        com.aida.knowledge.store.KbDocumentMapper documents,
-                       SoftDeleteService softDelete, AidaProperties props, TaskBus bus) {
+                       SoftDeleteService softDelete, AidaProperties props, TaskBus bus,
+                       org.springframework.context.ApplicationEventPublisher events) {
         this.storage = storage;
         this.files = files;
         this.documents = documents;
         this.softDelete = softDelete;
         this.props = props;
         this.bus = bus;
+        this.events = events;
     }
 
     // ------------------------------------------------------------------ presign
@@ -72,18 +83,22 @@ public class FileService {
     public FileDtos.PresignResponse presign(String userId, FileDtos.PresignRequest request) {
         String name = safeName(request.name());
         String extension = extension(name);
-        if (!allowed(extension)) {
-            throw new BizException(ErrorCode.KB_TYPE_NOT_ALLOWED,
+        String purpose = normalizePurpose(request.purpose());
+        boolean chat = PURPOSE_CHAT.equals(purpose);
+        String allow = chat ? props.getUpload().getChatAllowTypes() : props.getUpload().getAllowTypes();
+        if (!allowed(extension, allow)) {
+            throw new BizException(chat ? ErrorCode.ATTACHMENT_TYPE_NOT_ALLOWED : ErrorCode.KB_TYPE_NOT_ALLOWED,
                     "不支持的文件类型：" + (extension.isBlank() ? "未知" : extension)
-                            + "（允许：" + props.getUpload().getAllowTypes() + "）");
+                            + "（允许：" + allow + "）");
         }
         long size = request.size();
         if (size <= 0) {
             throw new BizException(ErrorCode.BAD_REQUEST, "文件大小必须大于 0");
         }
-        if (size > props.getUpload().getMaxSizeBytes()) {
-            throw new BizException(ErrorCode.KB_TOO_LARGE,
-                    "文件超过上限 " + props.getUpload().getMaxSizeBytes() + " 字节");
+        long maxSize = chat ? chatLimit(extension) : props.getUpload().getMaxSizeBytes();
+        if (size > maxSize) {
+            throw new BizException(chat ? ErrorCode.ATTACHMENT_TOO_LARGE : ErrorCode.KB_TOO_LARGE,
+                    (chat ? "聊天附件超过上限 " : "文件超过上限 ") + maxSize + " 字节");
         }
         int partSize = Math.max(5 * 1024 * 1024, props.getUpload().getPartSizeBytes());
         int totalParts = (int) ((size + partSize - 1) / partSize);
@@ -109,6 +124,7 @@ public class FileService {
         row.setUploadId(uploadId);
         row.setPartSize(partSize);
         row.setTotalParts(totalParts);
+        row.setPurpose(purpose);
         row.setStatus("UPLOADING");
         row.setCreatedAt(now());
         row.setUpdatedAt(now());
@@ -123,8 +139,8 @@ public class FileService {
             }
             tickets.add(new FileDtos.PartTicket(part, url));
         }
-        log.info("上传已创建：file={} user={} name={} size={} parts={} mode={}",
-                fileId, userId, name, size, totalParts, storage.mode());
+        log.info("上传已创建：file={} user={} name={} size={} parts={} mode={} purpose={}",
+                fileId, userId, name, size, totalParts, storage.mode(), purpose);
         return new FileDtos.PresignResponse(fileId, objectKey, storage.mode(), partSize, totalParts, tickets);
     }
 
@@ -183,10 +199,42 @@ public class FileService {
         row.setUpdatedAt(now());
         files.updateById(row);
 
+        if (PURPOSE_CHAT.equals(purposeOf(row))) {
+            // 聊天附件：校验真实类型 → 建 DRAFT（chat 侧监听事件）→ 不进解析流水线。
+            // 顺序是"先校验再标记完成"之外的实现细节：complete 里已经标记了 COMPLETE，
+            // 所以校验失败要把状态改回去，否则库里会留一份"完成但不可用"的文件。
+            try {
+                verifySignature(row);
+            } catch (RuntimeException ex) {
+                row.setStatus("ABORTED");
+                row.setUpdatedAt(now());
+                files.updateById(row);
+                storage.delete(row.getObjectKey());
+                throw ex;
+            }
+            events.publishEvent(new FileCompletedEvent(row.getId(), row.getUserId(), PURPOSE_CHAT,
+                    row.getName(), row.getMime(), actual, extension(row.getName())));
+            log.info("聊天附件上传完成：file={} name={} size={}", fileId, row.getName(), actual);
+            return new FileDtos.CompleteResponse(fileId, null, actual, "READY");
+        }
+
         String documentId = createDocument(row);
         bus.publish(TaskTopics.KB_INGEST, "kb:" + documentId, Map.of("documentId", documentId));
         log.info("上传完成并投递解析：file={} doc={} size={}", fileId, documentId, actual);
         return new FileDtos.CompleteResponse(fileId, documentId, actual, "PENDING");
+    }
+
+    /** 聊天附件的真实类型校验：头 16 字节必须与扩展名相符（见 {@link FileSignature}）。 */
+    private void verifySignature(FileObjectEntity row) {
+        String extension = extension(row.getName());
+        byte[] head = storage.readHead(row.getObjectKey(), 16);
+        if (head.length == 0) {
+            throw new BizException(ErrorCode.FILE_STORAGE_ERROR, "无法读取文件内容：" + row.getName());
+        }
+        if (!FileSignature.matches(extension, head)) {
+            throw new BizException(ErrorCode.ATTACHMENT_TYPE_NOT_ALLOWED,
+                    "文件内容与扩展名不符（" + extension + "）：" + row.getName());
+        }
     }
 
     private List<FileStorage.Part> normalizeParts(List<FileDtos.CompletePart> parts, int total) {
@@ -241,6 +289,28 @@ public class FileService {
 
     // ------------------------------------------------------------------ 下载 / 删除
 
+    /**
+     * 取文件字节用于内部读取（agent 解析/内联用）。
+     *
+     * <p>返回的 {@code temporary} 表示"这是为本次读取物化的副本"：本地存储模式
+     * 直接返回原文件（不复制 20MB），MinIO 模式下载到临时目录，调用方用完要删。</p>
+     */
+    public record ContentSource(Path path, boolean temporary) {
+    }
+
+    public ContentSource openContent(String fileId, String userId) {
+        if (userId == null || userId.isBlank()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "内部读取文件必须带 userId");
+        }
+        FileObjectEntity row = require(fileId, userId);
+        if (!"COMPLETE".equals(row.getStatus())) {
+            throw new BizException(ErrorCode.KB_STATUS_INVALID, "文件尚未上传完成：" + row.getStatus());
+        }
+        Path temp = tempDir().resolve(row.getId() + suffix(row.getName()));
+        Path path = storage.materialize(row.getObjectKey(), temp);
+        return new ContentSource(path, path.equals(temp));
+    }
+
     /** 临时下载地址；本地模式返回 null，由 Controller 流式下发。 */
     public String downloadUrl(String fileId, String userId) {
         FileObjectEntity row = require(fileId, userId);
@@ -277,9 +347,9 @@ public class FileService {
 
     // ------------------------------------------------------------------ 辅助
 
-    private boolean allowed(String extension) {
-        String allow = props.getUpload().getAllowTypes();
+    private boolean allowed(String extension, String allow) {
         if (allow == null || allow.isBlank()) {
+            // 留空 = 不限制（M3 的行为）：这是"配置没填"而不是"什么都不许传"
             return true;
         }
         for (String item : allow.split(",")) {
@@ -288,6 +358,50 @@ public class FileService {
             }
         }
         return false;
+    }
+
+    /** 聊天附件按类型给不同上限：图片要内联进提示，文档要被解析，成本不同。 */
+    private long chatLimit(String extension) {
+        return switch (extension) {
+            case "png", "jpg", "jpeg", "webp" -> props.getChat().getImageMaxBytes();
+            default -> props.getChat().getDocumentMaxBytes();
+        };
+    }
+
+    private static String normalizePurpose(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return PURPOSE_KB;
+        }
+        String value = raw.trim().toUpperCase(Locale.ROOT);
+        if (!PURPOSE_KB.equals(value) && !PURPOSE_CHAT.equals(value)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "未知的上传用途：" + raw + "（KB / CHAT）");
+        }
+        return value;
+    }
+
+    /** V5 的历史行没有 purpose：一律当知识库文档，保持 M3 行为不变。 */
+    private static String purposeOf(FileObjectEntity row) {
+        return row.getPurpose() == null || row.getPurpose().isBlank() ? PURPOSE_KB : row.getPurpose();
+    }
+
+    private Path tempDir() {
+        String configured = props.getKnowledge().getTempDir();
+        Path dir = configured == null || configured.isBlank()
+                ? Path.of(props.getDataDir() == null || props.getDataDir().isBlank()
+                ? System.getProperty("user.home") + "/.aida" : props.getDataDir())
+                .resolve("tmp").resolve("chat")
+                : Path.of(configured).resolve("chat");
+        try {
+            Files.createDirectories(dir);
+        } catch (IOException ex) {
+            throw new BizException(ErrorCode.FILE_STORAGE_ERROR, "无法创建临时目录：" + ex.getMessage());
+        }
+        return dir;
+    }
+
+    private static String suffix(String name) {
+        String extension = extension(name == null ? "" : name);
+        return extension.isEmpty() ? "" : "." + extension;
     }
 
     private static String extension(String name) {

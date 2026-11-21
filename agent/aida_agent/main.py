@@ -60,9 +60,21 @@ class EchoStreamRequest(BaseModel):
     text: str = Field(default="", max_length=4000)
 
 
+class RunAttachment(BaseModel):
+    """一条附件（M3.5）：只有元数据，内容由 agent 通过内部接口现取。"""
+    fileId: str
+    kind: str = ""
+    name: str = ""
+    mime: str = ""
+    sizeBytes: int = 0
+    caption: str = ""
+
+
 class RunInput(BaseModel):
     type: str = "user_message"
     text: str = ""
+    # 图片 / PDF / DOCX / XLSX；最多 4 个（backend 已校验，这里只做形状校验）
+    attachments: list[RunAttachment] = Field(default_factory=list)
 
 
 class RunPayload(BaseModel):

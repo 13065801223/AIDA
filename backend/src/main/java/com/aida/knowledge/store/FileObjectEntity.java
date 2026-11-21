@@ -52,6 +52,14 @@ public class FileObjectEntity {
     @TableField("total_parts")
     private Integer totalParts;
 
+    /**
+     * KB / CHAT（V6 新增）。
+     *
+     * <p>同一套分片上传服务两种用途：知识库进解析流水线，聊天附件只挂消息。
+     * 用途落库而不是靠"第二次请求里说的"，是为了让"要不要解析"只有一个判定来源。</p>
+     */
+    private String purpose;
+
     /** UPLOADING / COMPLETE / ABORTED */
     private String status;
 

@@ -132,6 +132,20 @@ public class LocalFileStorage implements FileStorage {
     }
 
     @Override
+    public byte[] readHead(String objectKey, int maxBytes) {
+        Path target = filesDir.resolve(safe(objectKey));
+        if (!Files.isRegularFile(target) || maxBytes <= 0) {
+            return new byte[0];
+        }
+        try (InputStream in = Files.newInputStream(target)) {
+            return in.readNBytes(maxBytes);
+        } catch (IOException ex) {
+            log.warn("读取文件头失败：key={} err={}", objectKey, ex.toString());
+            return new byte[0];
+        }
+    }
+
+    @Override
     public String presignedDownloadUrl(String objectKey, String fileName, int ttlSec) {
         // 本地模式由后端流式下发，URL 指向后端自己的下载接口（FileService 负责拼接）
         return null;

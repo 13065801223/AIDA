@@ -24,7 +24,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "aida-agent"
-    version: str = "0.4.0-m3"
+    version: str = "0.5.0-m35"
 
     # 监听地址与端口：必须由 AIDA_AGENT_HOST / AIDA_AGENT_PORT 下发。
     # 这是唯一对外暴露面（且必须是回环），所以不提供代码内默认值，缺配置直接拒绝启动。
@@ -103,6 +103,27 @@ class Settings(BaseSettings):
     keep_recent_tool_results: int = 2
     # 归档/落盘目录（相对 AIDA_AGENT_DATA_DIR）
     data_dir: str = ".aida-agent"
+
+    # ---------------------------------------------------------------- 聊天附件（M3.5）
+    # 附件由 backend 上传、agent 通过内部流式接口现取（字节不经过 Java 堆）。
+    # 这里的上限与 backend 的 aida.chat.* 保持一致：两边都校验，任何一边被绕过都不致命。
+    attachment_image_max_bytes: int = 10 * 1024 * 1024
+    attachment_document_max_bytes: int = 20 * 1024 * 1024
+    # 单次下载超时（秒）
+    attachment_fetch_timeout_sec: int = 120
+    # PDF 只读前 N 页；DOCX/PDF 正文总字符上限
+    attachment_pdf_max_pages: int = 20
+    attachment_max_chars: int = 8000
+    # XLSX 只读前 N 行 / N 列（保留表头）
+    attachment_xlsx_max_rows: int = 200
+    attachment_xlsx_max_cols: int = 30
+    # 解压前限制（docx/xlsx 都是 zip）：条目数与解压后总大小
+    attachment_zip_max_entries: int = 2000
+    attachment_zip_max_bytes: int = 200 * 1024 * 1024
+    # 一张图按多少 token 估算（压缩后仍远大于文字，估低了会直接撞上下文上限）
+    attachment_image_tokens: int = 1200
+    # 附件临时目录；留空 = <data_dir>/tmp/attachments
+    attachment_temp_dir: str = ""
 
     # ---------------------------------------------------------------- 审批
     # 审批单有效期（秒），与 Java 侧的 aida.approval.ttl-sec 必须一致

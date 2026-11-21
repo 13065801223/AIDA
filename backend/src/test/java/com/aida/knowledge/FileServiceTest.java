@@ -44,6 +44,7 @@ class FileServiceTest {
     private FileObjectMapper files;
     private KbDocumentMapper documents;
     private TaskBus bus;
+    private org.springframework.context.ApplicationEventPublisher events;
     private FileService service;
 
     @BeforeEach
@@ -52,6 +53,7 @@ class FileServiceTest {
         files = mock(FileObjectMapper.class);
         documents = mock(KbDocumentMapper.class);
         bus = mock(TaskBus.class);
+        events = mock(org.springframework.context.ApplicationEventPublisher.class);
         AidaProperties props = new AidaProperties();
         props.getUpload().setAllowTypes("pdf,docx,md,txt,py");
         props.getUpload().setPartSizeBytes(8 * 1024 * 1024);
@@ -60,7 +62,7 @@ class FileServiceTest {
         when(storage.mode()).thenReturn("LOCAL");
         when(storage.beginUpload(anyString(), any())).thenReturn("local");
         when(storage.presignPart(anyString(), anyString(), anyInt())).thenReturn(null);
-        service = new FileService(storage, files, documents, mock(SoftDeleteService.class), props, bus);
+        service = new FileService(storage, files, documents, mock(SoftDeleteService.class), props, bus, events);
     }
 
     @Test
@@ -168,6 +170,88 @@ class FileServiceTest {
                 .isInstanceOf(BizException.class)
                 .extracting(ex -> ((BizException) ex).getErrorCode())
                 .isEqualTo(ErrorCode.FILE_NOT_FOUND);
+    }
+
+    // ------------------------------------------------------------------ M3.5 聊天附件
+
+    @Test
+    @DisplayName("聊天白名单与知识库白名单分开：png 能当附件，但不能进知识库")
+    void chatWhitelistIsSeparate() {
+        FileDtos.PresignResponse ok = service.presign("alice",
+                new FileDtos.PresignRequest("shot.png", 1024, "image/png", "", "CHAT"));
+        assertThat(ok.fileId()).isNotBlank();
+
+        assertThatThrownBy(() -> service.presign("alice",
+                new FileDtos.PresignRequest("shot.png", 1024, "image/png", "", "KB")))
+                .extracting(ex -> ((BizException) ex).getErrorCode())
+                .isEqualTo(ErrorCode.KB_TYPE_NOT_ALLOWED);
+    }
+
+    @Test
+    @DisplayName("聊天图片超过 10MB 在 presign 阶段就拒绝（不等到 agent 才失败）")
+    void chatImageTooLarge() {
+        assertThatThrownBy(() -> service.presign("alice",
+                new FileDtos.PresignRequest("shot.png", 12L * 1024 * 1024, "image/png", "", "CHAT")))
+                .extracting(ex -> ((BizException) ex).getErrorCode())
+                .isEqualTo(ErrorCode.ATTACHMENT_TOO_LARGE);
+    }
+
+    @Test
+    @DisplayName("未知用途直接拒绝，不静默按 KB 处理")
+    void rejectsUnknownPurpose() {
+        assertThatThrownBy(() -> service.presign("alice",
+                new FileDtos.PresignRequest("a.pdf", 100, "application/pdf", "", "WHATEVER")))
+                .extracting(ex -> ((BizException) ex).getErrorCode())
+                .isEqualTo(ErrorCode.BAD_REQUEST);
+    }
+
+    @Test
+    @DisplayName("聊天附件 complete：不建文档、不投递解析，只发上传完成事件")
+    void chatCompleteSkipsIngest() {
+        FileObjectEntity row = chatRow("c1", "shot.png");
+        when(files.selectById("c1")).thenReturn(row);
+        when(storage.sizeOf(anyString())).thenReturn(100L);
+        when(storage.readHead(anyString(), anyInt())).thenReturn(PNG);
+
+        FileDtos.CompleteResponse response = service.complete("c1", "alice",
+                List.of(new FileDtos.CompletePart(1, "")));
+
+        assertThat(response.documentId()).isNull();
+        verify(documents, never()).insert(any(KbDocumentEntity.class));
+        verify(bus, never()).publish(anyString(), any(), any());
+        ArgumentCaptor<com.aida.common.event.FileCompletedEvent> event =
+                ArgumentCaptor.forClass(com.aida.common.event.FileCompletedEvent.class);
+        verify(events).publishEvent(event.capture());
+        assertThat(event.getValue().purpose()).isEqualTo("CHAT");
+        assertThat(event.getValue().extension()).isEqualTo("png");
+    }
+
+    @Test
+    @DisplayName("扩展名是 png 但内容不是图片：拒绝，并把半成品标 ABORTED 后删除")
+    void chatRejectsFakeImage() {
+        FileObjectEntity row = chatRow("c2", "shot.png");
+        when(files.selectById("c2")).thenReturn(row);
+        when(storage.sizeOf(anyString())).thenReturn(100L);
+        when(storage.readHead(anyString(), anyInt())).thenReturn("MZ\u0000\u0000".getBytes());
+
+        assertThatThrownBy(() -> service.complete("c2", "alice",
+                List.of(new FileDtos.CompletePart(1, ""))))
+                .extracting(ex -> ((BizException) ex).getErrorCode())
+                .isEqualTo(ErrorCode.ATTACHMENT_TYPE_NOT_ALLOWED);
+        assertThat(row.getStatus()).isEqualTo("ABORTED");
+        verify(storage).delete(anyString());
+        verify(events, never()).publishEvent(any());
+    }
+
+    private static final byte[] PNG = {(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+
+    private FileObjectEntity chatRow(String id, String name) {
+        FileObjectEntity row = row(id, 1);
+        row.setName(name);
+        row.setMime("image/png");
+        row.setSizeBytes(100L);
+        row.setPurpose("CHAT");
+        return row;
     }
 
     private FileObjectEntity row(String id, int totalParts) {

@@ -1,8 +1,11 @@
 package com.aida.chat.api;
 
+import com.aida.chat.api.dto.AttachmentDtos;
+import com.aida.chat.service.AttachmentService;
+import com.aida.chat.service.ConversationService;
+import com.aida.chat.store.ChatAttachmentEntity;
 import com.aida.chat.store.ChatMessageEntity;
 import com.aida.chat.store.ChatSessionEntity;
-import com.aida.chat.service.ConversationService;
 import com.aida.common.BizException;
 import com.aida.common.ErrorCode;
 import com.aida.common.Result;
@@ -23,6 +26,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 会话接口（SPEC §5.1）：列表 / 新建 / 历史消息 / 删除（软删）。
@@ -33,9 +37,11 @@ import java.util.List;
 public class SessionController {
 
     private final ConversationService conversationService;
+    private final AttachmentService attachments;
 
-    public SessionController(ConversationService conversationService) {
+    public SessionController(ConversationService conversationService, AttachmentService attachments) {
         this.conversationService = conversationService;
+        this.attachments = attachments;
     }
 
     @Operation(summary = "会话列表")
@@ -64,7 +70,12 @@ public class SessionController {
         String user = requireUser(authentication);
         conversationService.requireSession(id, user);
         List<ChatMessageEntity> rows = conversationService.listMessages(id, afterSeq, limit);
-        List<MessageView> items = rows.stream().map(this::toView).toList();
+        // 附件一次查完：每条消息查一次 SQL 会让 200 条历史变成 200 次往返
+        Map<String, List<ChatAttachmentEntity>> grouped = attachments.byMessageIds(
+                rows.stream().map(ChatMessageEntity::getId).toList());
+        List<MessageView> items = rows.stream()
+                .map(row -> toView(row, grouped.getOrDefault(row.getId(), List.of())))
+                .toList();
         long lastSeq = rows.isEmpty() ? afterSeq : rows.get(rows.size() - 1).getSeq();
         return Result.ok(new MessagePage(items, lastSeq, items.size() >= limit));
     }
@@ -89,9 +100,10 @@ public class SessionController {
                 entity.getStatus(), entity.getLastMessageAt(), entity.getCreatedAt());
     }
 
-    private MessageView toView(ChatMessageEntity entity) {
+    private MessageView toView(ChatMessageEntity entity, List<ChatAttachmentEntity> rows) {
         return new MessageView(entity.getId(), entity.getRunId(), entity.getSeq(), entity.getRole(),
-                entity.getContent(), entity.getContentType(), entity.getCreatedAt());
+                entity.getContent(), entity.getContentType(), entity.getCreatedAt(),
+                rows.stream().map(AttachmentDtos.AttachmentView::of).toList());
     }
 
     public record CreateSessionRequest(@Size(max = 200) String title) {
@@ -102,7 +114,8 @@ public class SessionController {
     }
 
     public record MessageView(String id, String runId, Long seq, String role, String content,
-                              String contentType, LocalDateTime createdAt) {
+                              String contentType, LocalDateTime createdAt,
+                              List<AttachmentDtos.AttachmentView> attachments) {
     }
 
     public record MessagePage(List<MessageView> items, long lastSeq, boolean hasMore) {
@@ -111,7 +124,23 @@ public class SessionController {
     public record DeleteResult(String id, boolean softDeleted) {
     }
 
-    /** 校验用：消息文本不允许为空（前端也应拦，但后端是最后一道）。 */
-    public record SendMessageRequest(@NotBlank @Size(max = 8000) String text) {
+    /**
+     * 发送消息（M3.5）：{@code text} 可以为空，只要带了附件。
+     *
+     * <p>这里只挡"明显失控"的数组长度（防一条请求塞上千个 id）；
+     * 真正的 4 个上限由 {@code AttachmentService} 判，这样超限能返回
+     * 业务码 60021 与中文原因，而不是笼统的"参数校验失败"。</p>
+     */
+    public record SendMessageRequest(
+            @Size(max = 8000) String text,
+            @Size(max = 50) List<@Valid AttachmentInput> attachments
+    ) {
+    }
+
+    public record AttachmentInput(
+            @NotBlank @Size(max = 32) String fileId,
+            @Size(max = 16) String kind,
+            @Size(max = 500) String caption
+    ) {
     }
 }

@@ -32,7 +32,13 @@ def _now_text() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M")
 
 
-def build_messages(history: list[dict] | None, user_text: str) -> list[BaseMessage]:
+def build_messages(history: list[dict] | None, user_text: str,
+                   user_parts: list[dict] | None = None) -> list[BaseMessage]:
+    """``user_parts`` 是 M3.5 的附件装配结果（text + image_url parts）。
+
+    有附件时用它替代纯文本：图片只能以 content parts 形式内联，
+    而 "文本 + 图片" 的顺序也必须保持稳定，否则不同端点的解析不一样。
+    """
     messages: list[BaseMessage] = [SystemMessage(content=build_system_prompt(environment_facts()))]
 
     entries = list(history or [])[-_MAX_HISTORY_MESSAGES:]
@@ -48,5 +54,8 @@ def build_messages(history: list[dict] | None, user_text: str) -> list[BaseMessa
         else:
             messages.append(HumanMessage(content=content))
 
-    messages.append(HumanMessage(content=user_text))
+    if user_parts:
+        messages.append(HumanMessage(content=user_parts))
+    else:
+        messages.append(HumanMessage(content=user_text))
     return messages

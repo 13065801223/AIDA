@@ -77,7 +77,11 @@ def _merge_usage(total: dict[str, int], chunk: Any) -> dict[str, int]:
 async def prepare(state: AidaState, config: RunnableConfig) -> dict:
     """载记忆 / 拼系统提示在进入图之前完成（见 llm.history），这里只做初始化。"""
     await cancel.check(state.get("run_id", ""))
+    # M3.5：历史消息里的图片降级成 "[图片]"（只保留当前这条 user 消息的图）。
+    # 在入口做而不是在 agent 里做：state 本身也要变小，checkpoint 才不会被 base64 撑爆。
+    messages = compaction.strip_historical_images(state.get("messages") or [])
     return {
+        "messages": messages,
         "step": state.get("step") or 0,
         "pending_tool": None,
         "pending_queue": [],

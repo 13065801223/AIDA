@@ -42,6 +42,8 @@ public class AidaProperties {
     private Todo todo = new Todo();
     private Knowledge knowledge = new Knowledge();
     private Upload upload = new Upload();
+    private Chat chat = new Chat();
+    private Vision vision = new Vision();
 
     @Data
     public static class Agent {
@@ -289,6 +291,13 @@ public class AidaProperties {
         private int partSizeBytes = 8 * 1024 * 1024;
         /** 允许的扩展名（逗号分隔，小写）。 */
         private String allowTypes = "pdf,docx,xlsx,png,jpg,md,txt,zip";
+        /**
+         * 聊天附件白名单（M3.5）：与知识库分开。
+         *
+         * <p>合成一个列表会让两件事互相绑架——知识库要的是"能解析成文本"，
+         * 聊天要的是"模型能看懂"。图片进知识库只会必然失败，反之亦然。</p>
+         */
+        private String chatAllowTypes = "png,jpg,jpeg,webp,pdf,docx,xlsx";
         /** 预签名有效期（秒）。 */
         private int presignTtlSec = 900;
         /** 分片数上限，防前端拆成上万个碎片。 */
@@ -304,5 +313,37 @@ public class AidaProperties {
             private String bucket = "aida-files";
             private String region = "us-east-1";
         }
+    }
+
+    /**
+     * 聊天附件（M3.5）：条数与单文件上限。
+     *
+     * <p>图片 10MB / 文档 20MB 是服务端硬上限；前端在校验之前会先压缩图片
+     * （最长边 2048、质量 80、目标 ≤1.5MB），所以正常路径远达不到这个数。</p>
+     */
+    @Data
+    public static class Chat {
+        /** 一条消息最多几个附件。 */
+        private int maxAttachments = 4;
+        /** 单张图片上限（字节）。 */
+        private long imageMaxBytes = 10L * 1024 * 1024;
+        /** 单个文档上限（字节）。 */
+        private long documentMaxBytes = 20L * 1024 * 1024;
+    }
+
+    /**
+     * 图片能力探测（M3.5）。
+     *
+     * <p>"没探测过"不能当成"不支持"——用户换了多模态模型却还用不了图，
+     * 是最难自己想明白的一类问题。所以默认打开自动探测：打开聊天页时顺手测一次。</p>
+     */
+    @Data
+    public static class Vision {
+        /** 打开聊天页时若能力未知，自动探测一次（12 token 级别的小请求）。 */
+        private boolean autoProbe = true;
+        /** 单次探测超时（秒）：太短会误判慢模型，太长会拖慢首屏。 */
+        private int probeTimeoutSec = 6;
+        /** 探测失败后的冷却（秒）：端点不通时不要每次打开页面都白等。 */
+        private int failureCooldownSec = 600;
     }
 }

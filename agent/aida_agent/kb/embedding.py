@@ -19,6 +19,17 @@ class EmbeddingError(Exception):
     """embedding 调用失败（重试耗尽或端点返回非法数据）。"""
 
 
+# 连接类错误（端口没开、域名解析不了）：重试只是在原地等，用户白等几秒还多几条告警。
+# 用类名判断而不是 isinstance：调用方可能传进各种 OpenAI/httpx 版本的异常对象。
+_UNREACHABLE_HINTS = ("APIConnectionError", "ConnectError", "ConnectionError",
+                      "NewConnectionError")
+
+
+def _is_unreachable(exc: BaseException) -> bool:
+    name = type(exc).__name__
+    return any(hint in name for hint in _UNREACHABLE_HINTS)
+
+
 class Embedder:
     def __init__(self, base_url: str, api_key: str, model: str, dim: int,
                  batch_size: int = 64, retries: int = 3, timeout_sec: int = 60,
@@ -90,6 +101,11 @@ class Embedder:
             except Exception as exc:  # noqa: BLE001 - 网络/限流/网关错误都重试
                 last_error = exc
                 last_detail = _describe(exc)
+                if _is_unreachable(exc):
+                    # 端点不可达：换一次也不会通，直接给出可执行的结论
+                    raise EmbeddingError(
+                        f"embedding 端点不可达（model={self.model} @ {self._base_url}）："
+                        f"{last_detail}；连接类错误不重试") from exc
                 logger.warning("embedding 第 %d/%d 次失败（%s @ %s，%d 条输入）：%s",
                                attempt, self.retries, self.model, self._base_url, len(batch),
                                last_detail)

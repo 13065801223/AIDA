@@ -116,7 +116,9 @@ async function onFilePicked(event: Event) {
         uploading.value = uploading.value.map((row, i) => (i === index ? progress : row))
       }
     })
-    ElMessage.success(`已上传：${file.name}，开始解析（文档 ${result.documentId.slice(0, 8)}）`)
+    // 知识库用途一定带 documentId（聊天附件才会是 null），这里兜底只是为了类型安全
+    const docNo = result.documentId ? result.documentId.slice(0, 8) : '-'
+    ElMessage.success(`已上传：${file.name}，开始解析（文档 ${docNo}）`)
     await load(true)
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : String(error))

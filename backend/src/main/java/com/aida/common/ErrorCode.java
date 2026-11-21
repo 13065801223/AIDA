@@ -61,6 +61,11 @@ public enum ErrorCode {
     FILE_UPLOAD_INCOMPLETE(60012, "分片未上传完整", 409),
     FILE_STORAGE_ERROR(60013, "对象存储操作失败", 502),
 
+    ATTACHMENT_TOO_MANY(60021, "附件数量超过上限", 400),
+    ATTACHMENT_TOO_LARGE(60022, "附件超过大小上限", 413),
+    ATTACHMENT_TYPE_NOT_ALLOWED(60023, "不支持的附件类型", 415),
+    ATTACHMENT_NOT_READY(60024, "附件尚未上传完成", 409),
+
     SYSTEM_ERROR(90001, "系统内部错误", 500),
     CONFIG_INVALID(90002, "配置不完整或非法", 500);
 

@@ -1,5 +1,6 @@
 package com.aida.chat.api;
 
+import com.aida.chat.service.AttachmentService;
 import com.aida.chat.service.ConversationService;
 import com.aida.common.Result;
 import com.aida.common.TraceIdHolder;
@@ -13,6 +14,8 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
 
 /**
  * 发送消息 → 触发一次 run（SPEC §5.1）。
@@ -33,14 +36,19 @@ public class MessageController {
         this.conversations = conversations;
     }
 
-    @Operation(summary = "发送消息，创建 run")
+    @Operation(summary = "发送消息，创建 run（可带附件）")
     @PostMapping("/{id}/messages")
     public Result<SendResult> send(@PathVariable String id,
                                    @Valid @RequestBody SessionController.SendMessageRequest request,
                                    Authentication authentication) {
         String user = authentication == null ? null : String.valueOf(authentication.getName());
         conversations.requireSession(id, user);
-        RunService.StartResult started = runService.start(id, request.text(), user, TraceIdHolder.current());
+        List<AttachmentService.Input> inputs = request.attachments() == null ? List.of()
+                : request.attachments().stream()
+                .map(item -> new AttachmentService.Input(item.fileId(), item.kind(), item.caption()))
+                .toList();
+        RunService.StartResult started = runService.start(id, request.text(), inputs, user,
+                TraceIdHolder.current());
         return Result.ok(new SendResult(started.runId(), started.userMessageId(), started.userMessageSeq()));
     }
 

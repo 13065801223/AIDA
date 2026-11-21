@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from langgraph.errors import GraphRecursionError
@@ -112,8 +113,13 @@ class RunExecutor:
                     "items": [{k: v for k, v in item.items() if k != "text"} for item in retrieval],
                 })
 
+            # M3.5：附件在进图前装配（图片内联 / 文档转文本）。
+            # 放在这里而不是图节点里，理由与检索相同：重跑一步不该重新下载 20MB。
+            prepared = await self._prepare_attachments(payload, spec, callback_base, run_id)
+
             input_state = {
-                "messages": await self._seed_messages(conf, payload),
+                "messages": await self._seed_messages(
+                    conf, payload, prepared.parts if prepared else None),
                 "run_id": run_id,
                 "session_id": session_id,
                 "entry": entry,
@@ -266,6 +272,37 @@ class RunExecutor:
             logger.info("背景资料：run=%s 片段=%d 记忆=%d", run_id, len(retrieval), len(memories))
         return kb_rt, retrieval, memories
 
+    async def _prepare_attachments(self, payload: dict, spec, callback_base: str | None,
+                                   run_id: str):
+        """下载并装配附件（M3.5）。任何异常都只让"这一轮没有附件内容"，不影响对话。"""
+        from .. import attachments as attachment_mod
+
+        meta = attachment_mod.parse_meta((payload.get("input") or {}).get("attachments"))
+        if not meta:
+            return None
+        base = callback_base or payload.get("callbackBase") or settings.backend_base_url
+        fetcher = attachment_mod.AttachmentFetcher(
+            str(base or ""), settings.backend_token, str(payload.get("userId") or ""))
+        text = str((payload.get("input") or {}).get("text") or "")
+        try:
+            prepared = await attachment_mod.build_user_content(
+                meta, fetcher=fetcher, text=text, vision=spec.supports_images,
+                temp_dir=self._attachment_dir(run_id))
+        except Exception as exc:  # noqa: BLE001 - 附件是加分项
+            logger.exception("附件装配失败（本轮按纯文本继续）：run=%s err=%s", run_id, exc)
+            return None
+        logger.info("附件装配：run=%s 图片=%d 文档=%d 失败=%d vision=%s",
+                    run_id, prepared.images_inlined, prepared.documents_parsed,
+                    len(prepared.failures),
+                    spec.vision_state or ("未确认(按支持处理)" if not spec.vision else "支持"))
+        return prepared
+
+    def _attachment_dir(self, run_id: str) -> Path:
+        configured = settings.attachment_temp_dir
+        base = (Path(configured).expanduser() if configured
+                else Path(settings.data_dir).expanduser() / "tmp" / "attachments")
+        return base / (run_id or "run")
+
     def _knowledge_only(self, payload: dict, session_id: str, run_id: str) -> Any:
         try:
             return kb.runtime_from(payload, session_id=session_id, run_id=run_id)
@@ -293,13 +330,14 @@ class RunExecutor:
         finally:
             await kb_rt.close()
 
-    async def _seed_messages(self, conf: dict, payload: dict) -> list:
+    async def _seed_messages(self, conf: dict, payload: dict,
+                             user_parts: list[dict] | None = None) -> list:
         """首轮注入完整历史；同一 thread 已有 checkpoint 时只追加本轮输入。
 
         ``add_messages`` 是追加语义，如果每次都把整段历史塞进去，会话会成倍膨胀。
         """
         text = str((payload.get("input") or {}).get("text") or "")
-        new_messages = build_messages(payload.get("history"), text)
+        new_messages = build_messages(payload.get("history"), text, user_parts)
         try:
             state = await self._graph.aget_state(conf)
             existing = (state.values or {}).get("messages") if state else None

@@ -20,8 +20,14 @@ public final class FileDtos {
             @NotBlank String name,
             @PositiveOrZero long size,
             String mime,
-            String sha256
+            String sha256,
+            /** KB（默认，进解析流水线）/ CHAT（聊天附件，只挂消息）。 */
+            String purpose
     ) {
+        /** 旧调用方（M3 的知识库上传）不关心用途：保持 4 参构造，等价于 KB。 */
+        public PresignRequest(String name, long size, String mime, String sha256) {
+            this(name, size, mime, sha256, null);
+        }
     }
 
     /** 一片的直传地址；本地模式下 url 指回后端自己的分片接口。 */

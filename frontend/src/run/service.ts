@@ -1,7 +1,13 @@
-import type { ApprovalView, MessageView } from './api'
+import type { ApprovalView, MessageAttachment, MessageView } from './api'
 import type { RunEvent } from './sse'
 import type { TodoItem } from '@/task/api'
 import type { Citation } from '@/knowledge/api'
+
+/**
+ * 展示用附件：历史消息只有元数据（服务端不重发字节），
+ * 刚发送的本地消息还带着 blob 预览，所以多一个可选字段。
+ */
+export type DisplayAttachment = MessageAttachment & { previewUrl?: string }
 
 /** 聊天时间线里的一格：消息气泡 / 工具卡片 / 一行状态提示。 */
 export type ChatItem =
@@ -20,6 +26,8 @@ export type ChatItem =
       createdAt?: string
       /** 这条回答属于哪次 run：引用（出处）按 runId 关联 */
       runId?: string
+      /** 用户消息带的附件（图片缩略图 / 文档标签） */
+      attachments?: DisplayAttachment[]
     }
   | {
       kind: 'tool'
@@ -67,6 +75,7 @@ export function itemsFromMessages(messages: MessageView[]): ChatItem[] {
       streaming: false,
       createdAt: message.createdAt,
       runId: message.runId ?? undefined,
+      attachments: message.attachments?.length ? message.attachments : undefined,
     })
   }
   return items

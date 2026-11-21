@@ -21,6 +21,8 @@ public record ModelView(
         boolean isFallback,
         boolean enabled,
         String apiKeyMasked,
+        /** P-1 探测结论：SUPPORTED / VISION_ONLY / UNSUPPORTED；null = 没探测过。 */
+        String visionState,
         LocalDateTime createdAt,
         LocalDateTime updatedAt
 ) {

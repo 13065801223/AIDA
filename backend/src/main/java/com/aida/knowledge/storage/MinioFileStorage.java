@@ -247,6 +247,22 @@ public class MinioFileStorage implements FileStorage {
     }
 
     @Override
+    public byte[] readHead(String objectKey, int maxBytes) {
+        if (maxBytes <= 0) {
+            return new byte[0];
+        }
+        try (java.io.InputStream in = client.getObject(GetObjectRequest.builder()
+                .bucket(bucket).key(objectKey).range("bytes=0-" + (maxBytes - 1)).build())) {
+            return in.readNBytes(maxBytes);
+        } catch (NoSuchKeyException ex) {
+            return new byte[0];
+        } catch (Exception ex) {
+            log.warn("读取对象头部失败：key={} err={}", objectKey, ex.toString());
+            return new byte[0];
+        }
+    }
+
+    @Override
     public Path materialize(String objectKey, Path target) {
         try {
             client.getObject(GetObjectRequest.builder().bucket(bucket).key(objectKey).build(),

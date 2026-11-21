@@ -28,6 +28,10 @@ dependencies = [
     "python-docx>=1.1,<2.0",
     "tree-sitter>=0.24,<0.27",
     "tree-sitter-language-pack>=1.0,<2.0",
+    # M3.5 聊天附件：xlsx 转文本（read_only + data_only，只读缓存值不重算公式）
+    #   体积影响：openpyxl + et_xmlfile ≈ +0.6MB venv，纯 Python 无二进制扩展。
+    #   为什么不用 pandas：为了读一个 20MB 的表引入 numpy/pandas（+60MB）不划算。
+    "openpyxl>=3.1,<4.0",
 ]
 
 [project.optional-dependencies]

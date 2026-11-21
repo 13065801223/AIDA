@@ -10,6 +10,11 @@ M1 提供的接口：
 M2 新增：
   GET  /internal/v1/bg-tasks              后台命令列表（可按 runId 过滤）
   GET  /internal/v1/bg-tasks/{id}/output  拉取后台命令输出
+
+M3 新增：
+  POST /internal/v1/kb/ingest             解析 + 切片 + 向量化（同步等待，由 TaskBus 驱动）
+  POST /internal/v1/kb/search             检索（必须带 userId 过滤）
+  POST /internal/v1/kb/forget             文档软删后清理向量
 """
 
 from __future__ import annotations
@@ -18,18 +23,20 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import __version__, winenv
+from . import __version__, kb, winenv
 from .backend import CALLBACK_HEADER
 from .config import settings
 from .echo import stream_echo
 from .graph import EventSink, RunExecutor, RunRegistry, build_graph
 from .graph import cancel as cancel_signal
+from .kb.pipeline import IngestFailure, IngestRequest
 from .security import install as install_security
 from .sse import SSE_HEADERS, SSE_MEDIA_TYPE, frame
 from .store import create_checkpointer
@@ -70,6 +77,10 @@ class RunPayload(BaseModel):
     limits: dict[str, Any] = Field(default_factory=dict)
     context: dict[str, Any] = Field(default_factory=dict)
     callbackBase: str | None = None
+    # M3：检索与记忆要用 userId 做隔离；embedding 每次下发（密钥不落盘）
+    userId: str = ""
+    embedding: dict[str, Any] | None = None
+    knowledge: dict[str, Any] = Field(default_factory=dict)
 
 
 class ResumePayload(BaseModel):
@@ -84,6 +95,9 @@ class ResumePayload(BaseModel):
     model: dict[str, Any] = Field(default_factory=dict)
     limits: dict[str, Any] = Field(default_factory=dict)
     callbackBase: str | None = None
+    userId: str = ""
+    embedding: dict[str, Any] | None = None
+    knowledge: dict[str, Any] = Field(default_factory=dict)
 
 
 @asynccontextmanager
@@ -230,3 +244,130 @@ async def echo_stream(payload: EchoStreamRequest, request: Request) -> Streaming
         media_type=SSE_MEDIA_TYPE,
         headers={**SSE_HEADERS, "X-Trace-Id": trace_id},
     )
+
+
+# --------------------------------------------------------------------- 知识库（M3）
+
+class KbIngestPayload(BaseModel):
+    documentId: str
+    userId: str = ""
+    path: str
+    fileName: str = ""
+    mime: str | None = None
+    embedding: dict[str, Any] = Field(default_factory=dict)
+    knowledge: dict[str, Any] = Field(default_factory=dict)
+    chunk: dict[str, Any] = Field(default_factory=dict)
+    batchSize: int = 64
+    retry: int = 3
+    callbackBase: str | None = None
+    progressPath: str = ""
+    chunksPath: str = ""
+
+
+class KbSearchPayload(BaseModel):
+    userId: str
+    query: str
+    topN: int = 5
+    topK: int = 20
+    embedding: dict[str, Any] = Field(default_factory=dict)
+    knowledge: dict[str, Any] = Field(default_factory=dict)
+
+
+class KbForgetPayload(BaseModel):
+    docId: str
+    userId: str = ""
+    collectionPrefix: str = "aida_kb"
+
+
+@app.post("/internal/v1/kb/ingest")
+async def kb_ingest(payload: KbIngestPayload) -> dict:
+    runtime = kb.runtime_from(payload.model_dump(), session_id="", run_id=payload.documentId)
+    if runtime is None:
+        return {"status": "FAILED", "error": "未配置 embedding 模型（或知识库开关关闭）"}
+    path = Path(payload.path)
+    if not path.is_file():
+        await runtime.close()
+        return {"status": "FAILED", "error": f"文件不存在：{payload.path}"}
+
+    chunk_cfg = payload.chunk or {}
+    request = IngestRequest(
+        document_id=payload.documentId,
+        user_id=payload.userId,
+        path=path,
+        file_name=payload.fileName or path.name,
+        model=str((payload.embedding or {}).get("model") or ""),
+        collection_prefix=str((payload.knowledge or {}).get("collectionPrefix") or "aida_kb"),
+        dim=int((payload.embedding or {}).get("dim") or settings.kb_dim),
+        chunk_tokens=int(chunk_cfg.get("tokens") or settings.kb_chunk_tokens),
+        chunk_overlap=int(chunk_cfg.get("overlap") or settings.kb_chunk_overlap),
+        batch_size=max(1, min(payload.batchSize or settings.kb_embed_batch, 128)),
+        retry=max(1, payload.retry or settings.kb_embed_retry),
+    )
+
+    async def progress(status: str, done: int, total: int) -> None:
+        await runtime.notifier.progress(payload.progressPath, {
+            "status": status, "chunks": done, "total": total, "userId": payload.userId,
+        })
+
+    async def chunks_sink(rows: list[dict]) -> None:
+        await runtime.notifier.chunks(payload.chunksPath,
+                                      {"userId": payload.userId, "chunks": rows})
+
+    logger.info("kb ingest start: doc=%s file=%s kind=%s",
+                payload.documentId, request.file_name, path.suffix)
+    try:
+        result = await kb.run_ingest(request, runtime.store, runtime.embedder, progress, chunks_sink)
+    except IngestFailure as exc:
+        logger.warning("kb ingest 失败：doc=%s err=%s", payload.documentId, exc)
+        return {"status": "FAILED", "error": str(exc)}
+    except Exception as exc:  # noqa: BLE001 - 任何异常都要有明确失败原因
+        logger.exception("kb ingest 异常：doc=%s", payload.documentId)
+        return {"status": "FAILED", "error": f"{type(exc).__name__}: {exc}"}
+    finally:
+        await runtime.close()
+    return {
+        "status": "READY",
+        "chunks": result.chunks,
+        "tokens": result.tokens,
+        "collection": result.collection,
+        "model": result.model,
+        "dim": result.dim,
+        "kind": result.kind,
+    }
+
+
+@app.post("/internal/v1/kb/search")
+async def kb_search(payload: KbSearchPayload) -> dict:
+    runtime = kb.runtime_from(payload.model_dump(), session_id="", run_id="")
+    if runtime is None:
+        return {"hits": [], "error": "未配置 embedding 模型"}
+    runtime.retrieval.top_n = max(1, payload.topN or runtime.retrieval.top_n)
+    runtime.retrieval.top_k = max(runtime.retrieval.top_n, payload.topK or runtime.retrieval.top_k)
+    try:
+        hits = await kb.retrieve(payload.query, payload.userId, runtime.store, runtime.embedder,
+                                 runtime.retrieval, runtime.model)
+    finally:
+        await runtime.close()
+    return {"hits": [{k: v for k, v in hit.items() if k != "text"} for hit in hits]}
+
+
+@app.post("/internal/v1/kb/forget")
+async def kb_forget(payload: KbForgetPayload) -> dict:
+    """按 docId 清向量：遍历所有知识库集合（换过 embedding 模型时会有多个）。"""
+    if not payload.docId:
+        return {"deleted": 0}
+    store = kb.store_instance()
+    deleted = 0
+    try:
+        collections = store.list_collections(payload.collectionPrefix)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("列举向量集合失败：%s", exc)
+        return {"deleted": 0, "error": str(exc)}
+    for name in collections:
+        try:
+            store.delete_doc(name, payload.docId, payload.userId or None)
+            deleted += 1
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("清理集合失败：%s err=%s", name, exc)
+    logger.info("文档向量已清理：doc=%s collections=%s", payload.docId, deleted)
+    return {"deleted": deleted}

@@ -6,6 +6,7 @@ import ToolCard from '@/components/chat/ToolCard.vue'
 import ApprovalDialog from '@/components/chat/ApprovalDialog.vue'
 import SessionSidebar from '@/components/chat/SessionSidebar.vue'
 import TaskPanel from '@/components/task/TaskPanel.vue'
+import CitationList from '@/components/knowledge/CitationList.vue'
 import { useRouter } from 'vue-router'
 import { useChatStore } from '@/run/store'
 
@@ -20,6 +21,7 @@ const STATUS_TEXT: Record<string, string> = {
   WAITING_APPROVAL: '等待审批',
   COMPLETED: '已完成',
   FAILED: '失败',
+  CANCELLED: '已取消',
 }
 
 const STATUS_TYPE: Record<string, 'info' | 'primary' | 'warning' | 'success' | 'danger'> = {
@@ -28,6 +30,7 @@ const STATUS_TYPE: Record<string, 'info' | 'primary' | 'warning' | 'success' | '
   WAITING_APPROVAL: 'warning',
   COMPLETED: 'success',
   FAILED: 'danger',
+  CANCELLED: 'info',
 }
 
 const placeholder = computed(() =>
@@ -142,12 +145,18 @@ onBeforeUnmount(() => {
             {{ item.text }}
           </div>
           <ToolCard v-else-if="item.kind === 'tool'" :item="item" />
-          <MessageBubble
-            v-else
-            :role="item.role"
-            :content="item.content"
-            :streaming="item.streaming"
-          />
+          <template v-else>
+            <MessageBubble
+              :role="item.role"
+              :content="item.content"
+              :streaming="item.streaming"
+            />
+            <!-- M3：回答的出处。按 runId 关联，点开看检索当时命中的原文片段 -->
+            <CitationList
+              v-if="item.role === 'assistant'"
+              :citations="chat.citations[item.runId || chat.currentRunId] || []"
+            />
+          </template>
         </template>
       </div>
 

@@ -43,4 +43,14 @@ public interface TaskBus {
      * 但**必须**回落到数据库扫描，否则进程重启后到期任务永远不会被捡起来。
      */
     List<TaskMessage> poll(String topic, int max);
+
+    /**
+     * 续租：长任务（500MB PDF 解析）处理期间定时调用，避免被 {@code leaseSec}
+     * 判成"进程崩溃留下的孤儿"而重复领取。
+     *
+     * <p>默认空实现：内存实现没有租约概念。</p>
+     */
+    default void heartbeat(TaskMessage message) {
+        // no-op
+    }
 }

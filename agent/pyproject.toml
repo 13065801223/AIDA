@@ -18,6 +18,16 @@ dependencies = [
     "langchain-openai>=1.8,<2.0",
     # checkpoint：dev/server 用 Redis（自研纯 KV saver，见 store/redis_saver.py）
     "redis>=6.0,<7.0",
+    # M3 知识库：向量库客户端 + 文档解析 + 代码语法切分
+    #   体积影响：qdrant-client 连同 grpcio/numpy/protobuf ≈ +60MB；
+    #   pypdf/python-docx ≈ +5MB；tree-sitter 语言包 2.2MB（语法按需下载到 data_dir）。
+    #   这些都是"能读 PDF/Word、能按函数切代码"的硬需求，不做成 optional：
+    #   缺了它们，知识库只剩纯文本，功能名不副实。
+    "qdrant-client>=1.12,<2.0",
+    "pypdf>=5.0,<7.0",
+    "python-docx>=1.1,<2.0",
+    "tree-sitter>=0.24,<0.27",
+    "tree-sitter-language-pack>=1.0,<2.0",
 ]
 
 [project.optional-dependencies]

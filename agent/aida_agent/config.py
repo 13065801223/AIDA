@@ -24,7 +24,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "aida-agent"
-    version: str = "0.3.0-m2"
+    version: str = "0.4.0-m3"
 
     # 监听地址与端口：必须由 AIDA_AGENT_HOST / AIDA_AGENT_PORT 下发。
     # 这是唯一对外暴露面（且必须是回环），所以不提供代码内默认值，缺配置直接拒绝启动。
@@ -148,6 +148,34 @@ class Settings(BaseSettings):
     # 流式调用是否要求返回 usage（maxTokens 预算与 token 记账都依赖它）。
     # 个别 OpenAI 兼容网关不认 stream_options，遇到 400 时把它关掉。
     llm_stream_usage: bool = True
+
+    # ---------------------------------------------------------------- 知识库（M3）
+    # 向量库形态：server（dev，连 Qdrant 容器）| local（desktop，进程内嵌目录）
+    qdrant_mode: str = "server"
+    # 与后端共用 AIDA_QDRANT_URL / AIDA_QDRANT_API_KEY，也允许 AIDA_AGENT_QDRANT_* 覆盖
+    qdrant_url: str = Field(default="", validation_alias=AliasChoices("AIDA_AGENT_QDRANT_URL", "AIDA_QDRANT_URL"))
+    qdrant_api_key: str = Field(default="", validation_alias=AliasChoices("AIDA_AGENT_QDRANT_API_KEY", "AIDA_QDRANT_API_KEY"))
+    # local 模式的存储目录；留空 = <data_dir>/qdrant
+    qdrant_local_path: str = ""
+    # 总开关：关掉后不检索、不写记忆（上传仍可解析，只是不进上下文）
+    kb_enabled: bool = True
+    # 切片与 embedding 的默认值（后端每次请求也会下发，这里只给脱离后端的自测兜底）
+    kb_chunk_tokens: int = 800
+    kb_chunk_overlap: int = 100
+    kb_embed_batch: int = 10
+    kb_embed_retry: int = 3
+    kb_dim: int = 1024
+    # 检索：候选 20 → 重排 → 取 5；min_score 用来挡掉"完全不相干"的片段
+    kb_top_k: int = 20
+    kb_top_n: int = 5
+    kb_min_score: float = 0.12
+    # 记忆：召回 5 条；相似度 >0.92 视为重复
+    kb_memory_top_n: int = 5
+    kb_memory_min_score: float = 0.12
+    # 回传超时（秒）：切片正文回传失败会让整份文档重试，所以给得比普通请求宽
+    kb_notify_timeout_sec: int = 60
+    # tree-sitter 语法缓存目录；留空 = <data_dir>/tree-sitter
+    tree_sitter_cache_dir: str = ""
 
     @property
     def backend_token(self) -> str:

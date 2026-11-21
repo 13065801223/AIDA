@@ -40,6 +40,8 @@ public class AidaProperties {
     private Schedule schedule = new Schedule();
     private Bg bg = new Bg();
     private Todo todo = new Todo();
+    private Knowledge knowledge = new Knowledge();
+    private Upload upload = new Upload();
 
     @Data
     public static class Agent {
@@ -55,6 +57,8 @@ public class AidaProperties {
         private String healthPath = "/health";
         /** 后台任务列表/输出路径（M2）。 */
         private String bgTasksPath = "/internal/v1/bg-tasks";
+        /** 知识库内部接口前缀（M3：ingest / search / forget）。 */
+        private String kbPath = "/internal/v1/kb";
         /** 单次 run 的最长等待时间。 */
         private int timeoutSec = 120;
     }
@@ -204,5 +208,101 @@ public class AidaProperties {
     public static class Todo {
         private int maxItems = 60;
         private int listLimit = 200;
+    }
+
+    /**
+     * 知识库与长期记忆（M3）。
+     *
+     * <p>切片参数、批量大小、检索条数全部配置化：这些值直接决定召回质量与
+     * embedding 费用，调参不应该改代码。</p>
+     */
+    @Data
+    public static class Knowledge {
+        /** 文档流水线与检索总开关；关闭后上传仍可用，但不会解析/向量化。 */
+        private boolean enabled = true;
+        /** 单切片 token 数（SPEC §12.2：800）。 */
+        private int chunkTokens = 800;
+        /** 相邻切片重叠 token 数（SPEC §12.2：100）。 */
+        private int chunkOverlap = 100;
+        /**
+         * 一次 embedding 请求最多多少条切片。
+         *
+         * <p>SPEC §12.2 按 OpenAI 官方端点（上限 2048）写的是 64，但国内常见兼容端点
+         * 限制更严（通义 text-embedding-v3 单次 ≤10），64 会在文档稍大时直接 400。
+         * 默认取 10，提速时可调到端点允许的上限。</p>
+         */
+        private int embedBatch = 10;
+        /** embedding 失败重试次数（SPEC §12.2：3）。 */
+        private int embedRetry = 3;
+        /** 向量维度：必须与 embedding 模型一致，切换模型要同步改。 */
+        private int dim = 1024;
+        /** 知识库集合前缀，最终集合名 aida_kb_{model}_{dim}。 */
+        private String collectionPrefix = "aida_kb";
+        /** 记忆集合前缀，最终集合名 aida_memory_{dim}。 */
+        private String memoryCollection = "aida_memory";
+        /** 向量召回的候选条数（重排前）。 */
+        private int searchTopK = 20;
+        /** 进入上下文的条数。 */
+        private int searchTopN = 5;
+        /**
+         * 向量相似度下限。取 0.12 而不是 0.2：短切片与长切片的余弦分布差别很大，
+         * 阈值定高会把"确实相关但只有两三句匹配"的片段静默丢掉。
+         */
+        private double minScore = 0.12;
+        /** 记忆召回条数。 */
+        private int memoryTopN = 5;
+        /** 记忆相似度下限：比知识库更宽松——少召回一条记忆比"想不起用户是谁"更糟。 */
+        private double memoryMinScore = 0.12;
+        /** 相似度高于此值视为重复记忆（SPEC：0.92）。 */
+        private double memoryDupThreshold = 0.92;
+        /** 一轮最多沉淀几条记忆（SPEC：0~3）。 */
+        private int memoryMaxCandidates = 3;
+        /** 单用户记忆上限，超出按"命中少 + 最久未用"淘汰。 */
+        private int maxMemoryPerUser = 500;
+        /** 单次解析+向量化的超时（秒）；500MB PDF 可能跑十几分钟。 */
+        private int ingestTimeoutSec = 1800;
+        /** 解析用的临时文件目录；留空 = ${aida.data-dir}/tmp/kb。 */
+        private String tempDir;
+        /** 数据库里没有 purpose=embedding 的模型时，用这组兜底配置。 */
+        private Embedding embedding = new Embedding();
+    }
+
+    /** 兜底 embedding 配置（数据库配置优先，见 ModelProviderService#resolveForEmbedding）。 */
+    @Data
+    public static class Embedding {
+        private String baseUrl;
+        private String apiKey;
+        private String model;
+    }
+
+    /**
+     * 上传（SPEC §12.1）：mode=minio 走对象存储分片直传；mode=local 走本地盘，
+     * 接口形状完全一致，前端不需要知道后端是哪种存储。
+     */
+    @Data
+    public static class Upload {
+        /** minio / local。 */
+        private String mode = "minio";
+        /** 单文件上限（字节）。 */
+        private long maxSizeBytes = 2L * 1024 * 1024 * 1024;
+        /** 分片大小（字节）：S3 分片除最后一片外不得小于 5MB。 */
+        private int partSizeBytes = 8 * 1024 * 1024;
+        /** 允许的扩展名（逗号分隔，小写）。 */
+        private String allowTypes = "pdf,docx,xlsx,png,jpg,md,txt,zip";
+        /** 预签名有效期（秒）。 */
+        private int presignTtlSec = 900;
+        /** 分片数上限，防前端拆成上万个碎片。 */
+        private int maxParts = 2048;
+        /** MinIO / S3 兼容端点与凭证；mode=local 时不使用。 */
+        private Minio minio = new Minio();
+
+        @Data
+        public static class Minio {
+            private String endpoint;
+            private String accessKey;
+            private String secretKey;
+            private String bucket = "aida-files";
+            private String region = "us-east-1";
+        }
     }
 }

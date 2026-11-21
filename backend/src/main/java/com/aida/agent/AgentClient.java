@@ -117,6 +117,71 @@ public class AgentClient {
         return getJson(path, "读取后台任务输出");
     }
 
+    // ------------------------------------------------------------------ 知识库（M3）
+
+    /**
+     * 解析 + 切片 + 向量化。**同步等待**：调用方是 TaskBus worker，
+     * 它需要"成功/失败"来决定 ack 还是重试；长任务靠心跳续租约，不靠缩短超时。
+     */
+    public Map<String, Object> ingestDocument(Map<String, Object> body) {
+        return postJson(trimTrailingSlash(baseUrl()) + props.getAgent().getKbPath() + "/ingest",
+                body, props.getKnowledge().getIngestTimeoutSec(), "知识库解析");
+    }
+
+    /** 检索（带 userId 过滤）。 */
+    public Map<String, Object> searchKnowledge(Map<String, Object> body) {
+        return postJson(trimTrailingSlash(baseUrl()) + props.getAgent().getKbPath() + "/search",
+                body, 30, "知识库检索");
+    }
+
+    /** 文档软删后清向量：失败只告警，检索侧还有 active 过滤兜底。 */
+    public void forgetDocument(String docId, String userId) {
+        try {
+            postJson(trimTrailingSlash(baseUrl()) + props.getAgent().getKbPath() + "/forget",
+                    Map.of("docId", docId, "userId", userId == null ? "" : userId), 15, "清理文档向量");
+        } catch (RuntimeException ex) {
+            log.warn("清理文档向量失败（检索侧有 active 过滤兜底）：doc={} err={}", docId, ex.toString());
+        }
+    }
+
+    /** 内部 JSON POST：非 200 视为失败并抛 BizException（与 getJson 的"静默降级"不同）。 */
+    public Map<String, Object> postJson(String url, Map<String, Object> body, int timeoutSec, String what) {
+        String json = encode(body);
+        HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+                .timeout(Duration.ofSeconds(Math.max(5, timeoutSec)))
+                .header("Content-Type", "application/json")
+                .header(HEADER_INTERNAL_TOKEN, props.getAgent().getInternalToken())
+                .header(HEADER_CALLBACK_BASE, localEndpoint.baseUrl())
+                .header(TraceIdHolder.HEADER, String.valueOf(TraceIdHolder.current()))
+                .POST(HttpRequest.BodyPublishers.ofString(json, StandardCharsets.UTF_8))
+                .build();
+        try {
+            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() != 200) {
+                throw new BizException(ErrorCode.AGENT_UNAVAILABLE,
+                        what + "失败：HTTP " + response.statusCode() + " " + shortBody(response.body()));
+            }
+            return objectMapper.readValue(response.body(),
+                    new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {
+                    });
+        } catch (BizException ex) {
+            throw ex;
+        } catch (IOException ex) {
+            throw new BizException(ErrorCode.AGENT_UNAVAILABLE, what + "失败：" + ex.getMessage());
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new BizException(ErrorCode.AGENT_STREAM_ERROR, what + "被中断");
+        }
+    }
+
+    private static String shortBody(String body) {
+        if (body == null) {
+            return "";
+        }
+        String text = body.replace('\n', ' ');
+        return text.length() <= 300 ? text : text.substring(0, 300) + "…";
+    }
+
     // ------------------------------------------------------------------ 内部
 
     /** 内部 JSON GET：失败一律返回空 Map，让调用方决定怎么降级。 */

@@ -5,7 +5,7 @@
   "features": {
     "echo": true,
     "chat": true,
-    "knowledge": false,
+    "knowledge": true,
     "schedule": false,
     "license": false
   },

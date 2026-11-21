@@ -145,8 +145,13 @@ public class RunService {
             // 清单随 run 下发：服务重启后图 state 没了，但"做到哪一步"不该丢
             body.put("todos", todos.activeItems(sessionId));
             body.put("callbackBase", localEndpoint.baseUrl());
+            // M3：检索与记忆都要 userId 做隔离；embedding 配置随请求下发，密钥不落 agent 盘
+            body.put("userId", user == null ? "" : user);
+            body.put("embedding", embeddingPayload());
+            body.put("knowledge", knowledgePayload());
 
-            executor.submit(() -> relay(runId, sessionId, body, channel, traceId, false));
+            String runUser = user == null ? "" : user;
+            executor.submit(() -> relay(runId, sessionId, runUser, body, channel, traceId, false));
             handedOff = true;
             log.info("run 已启动：run={} session={} model={}", runId, sessionId, model.model());
             return new StartResult(runId, userMessage.getId(), userMessage.getSeq());
@@ -194,9 +199,15 @@ public class RunService {
             body.put("model", modelPayload(model));
             body.put("limits", limits());
             body.put("callbackBase", localEndpoint.baseUrl());
+            // 恢复后仍要能落记忆与引用：user / embedding 必须重发（密钥只在内存）。
+            // userId 以会话归属为准，而不是"谁点的审批"——定时任务没有登录态。
+            String runUser = conversations.requireSession(resume.sessionId(), null).getUserId();
+            body.put("userId", runUser == null ? "" : runUser);
+            body.put("embedding", embeddingPayload());
+            body.put("knowledge", knowledgePayload());
 
             RunChannel target = channel;
-            executor.submit(() -> relay(resume.runId(), resume.sessionId(), body, target, traceId, true));
+            executor.submit(() -> relay(resume.runId(), resume.sessionId(), runUser, body, target, traceId, true));
             handedOff = true;
         } finally {
             if (!handedOff && acquiredHere) {
@@ -297,7 +308,7 @@ public class RunService {
      *
      * @param resumed 区分首跑与审批恢复（日志与状态迁移不同）
      */
-    private void relay(String runId, String sessionId, Map<String, Object> body, RunChannel channel,
+    private void relay(String runId, String sessionId, String userId, Map<String, Object> body, RunChannel channel,
                        String traceId, boolean resumed) {
         TraceIdHolder.bind(traceId);
         long startedAt = System.nanoTime();
@@ -312,7 +323,7 @@ public class RunService {
             }
             agentClient.startOrResume(resumed, runId, body, traceId, event -> {
                 try {
-                    handleAgentEvent(runId, sessionId, event, collector);
+                    handleAgentEvent(runId, sessionId, userId, event, collector);
                 } catch (RuntimeException ex) {
                     log.warn("转发事件失败：run={} type={} err={}", runId, event.type(), ex.toString());
                 }
@@ -350,7 +361,8 @@ public class RunService {
     }
 
     @SuppressWarnings("unchecked")
-    private void handleAgentEvent(String runId, String sessionId, AgentEvent event, AssistantCollector collector) {
+    private void handleAgentEvent(String runId, String sessionId, String userId, AgentEvent event,
+                                  AssistantCollector collector) {
         String type = event.type();
         Map<String, Object> data = event.data();
 
@@ -366,6 +378,12 @@ public class RunService {
             collector.onEnd(data);
         } else if ("message.start".equals(type)) {
             collector.onStart(data);
+        } else if ("kb.citations".equals(type)) {
+            // 引用落库走事件，run 不直接依赖 knowledge 的内部实现（ADR-0001 §4）
+            if (data.get("items") instanceof List<?> list) {
+                events.publishEvent(new com.aida.common.event.CitationsEvent(
+                        runId, sessionId, userId, (List<Map<String, Object>>) list));
+            }
         } else if ("todo.updated".equals(type)) {
             // 清单落库：刷新页面、重开浏览器都能看到同一份进度
             Object items = data.get("items");
@@ -527,6 +545,40 @@ public class RunService {
                 "maxSteps", props.getRun().getMaxSteps(),
                 "timeoutSec", props.getRun().getTimeoutSec(),
                 "maxTokens", props.getRun().getMaxTokens());
+    }
+
+    /** embedding 配置（M3）：没有配置时下发 null，agent 会跳过检索与记忆。 */
+    private Map<String, Object> embeddingPayload() {
+        if (!props.getKnowledge().isEnabled()) {
+            return null;
+        }
+        ModelProviderService.RuntimeModel embedding = models.resolveForEmbedding();
+        if (embedding == null) {
+            return null;
+        }
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("baseUrl", embedding.baseUrl());
+        payload.put("apiKey", embedding.apiKey() == null ? "" : embedding.apiKey());
+        payload.put("model", embedding.model());
+        payload.put("dim", props.getKnowledge().getDim());
+        return payload;
+    }
+
+    /** 检索/记忆参数：条数与阈值都属于"提示词策略"，由后端统一下发。 */
+    private Map<String, Object> knowledgePayload() {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("enabled", props.getKnowledge().isEnabled());
+        payload.put("collectionPrefix", props.getKnowledge().getCollectionPrefix());
+        payload.put("memoryCollection", props.getKnowledge().getMemoryCollection());
+        payload.put("topK", props.getKnowledge().getSearchTopK());
+        payload.put("topN", props.getKnowledge().getSearchTopN());
+        payload.put("minScore", props.getKnowledge().getMinScore());
+        payload.put("memoryTopN", props.getKnowledge().getMemoryTopN());
+        payload.put("memoryMinScore", props.getKnowledge().getMemoryMinScore());
+        payload.put("memoryDupThreshold", props.getKnowledge().getMemoryDupThreshold());
+        payload.put("memoryMaxCandidates", props.getKnowledge().getMemoryMaxCandidates());
+        payload.put("maxMemoryPerUser", props.getKnowledge().getMaxMemoryPerUser());
+        return payload;
     }
 
     private static String shortText(Object value, int max) {

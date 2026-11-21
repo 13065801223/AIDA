@@ -38,12 +38,15 @@ public class ModelProviderService {
     private final ModelProviderMapper mapper;
     private final CryptoService cryptoService;
     private final SoftDeleteService softDeleteService;
+    private final com.aida.config.AidaProperties props;
 
     public ModelProviderService(ModelProviderMapper mapper, CryptoService cryptoService,
-                                SoftDeleteService softDeleteService) {
+                                SoftDeleteService softDeleteService,
+                                com.aida.config.AidaProperties props) {
         this.mapper = mapper;
         this.cryptoService = cryptoService;
         this.softDeleteService = softDeleteService;
+        this.props = props;
     }
 
     // ------------------------------------------------------------------ 读
@@ -178,6 +181,34 @@ public class ModelProviderService {
 
     public record RuntimeModel(String id, String baseUrl, String apiKey, String model,
                                double temperature, int maxTokens) {
+    }
+
+    /**
+     * 解析 embedding 模型（M3）。
+     *
+     * <p>顺序：库里 {@code purpose=embedding} 且启用的行 → 环境变量兜底
+     * （{@code AIDA_KB_EMBED_*}）→ 都没有则返回 null，由调用方给出"未配置"的明确错误。</p>
+     *
+     * <p>为什么允许 null 而不是抛异常：知识库是可选能力，没配 embedding 时
+     * 聊天与工具必须照常工作，只有上传解析会失败。</p>
+     */
+    public RuntimeModel resolveForEmbedding() {
+        ModelProviderEntity entity = mapper.selectOne(Wrappers.<ModelProviderEntity>lambdaQuery()
+                .eq(ModelProviderEntity::getEnabled, true)
+                .eq(ModelProviderEntity::getPurpose, "embedding")
+                .orderByDesc(ModelProviderEntity::getDefaultProvider)
+                .orderByAsc(ModelProviderEntity::getCreatedAt)
+                .last("LIMIT 1"));
+        if (entity != null) {
+            String apiKey = cryptoService.decrypt(entity.getApiKeyEnc(), aad(entity.getId(), entity.getBaseUrl()));
+            return new RuntimeModel(entity.getId(), entity.getBaseUrl(), apiKey, entity.getModel(), 0, 0);
+        }
+        com.aida.config.AidaProperties.Embedding fallback = props.getKnowledge().getEmbedding();
+        if (fallback != null && fallback.getModel() != null && !fallback.getModel().isBlank()) {
+            return new RuntimeModel(null, fallback.getBaseUrl(), fallback.getApiKey(),
+                    fallback.getModel(), 0, 0);
+        }
+        return null;
     }
 
     private ModelProviderEntity requireById(String id) {

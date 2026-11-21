@@ -75,14 +75,40 @@ public class GlobalExceptionHandler {
         return null;
     }
 
+    /** 判断异常链里是否有"客户端主动断开"的特征。 */
+    private boolean isClientAbort(Throwable ex) {
+        Throwable cursor = ex;
+        for (int depth = 0; cursor != null && depth < 6; depth++) {
+            if (cursor instanceof org.springframework.web.context.request.async.AsyncRequestNotUsableException) {
+                return true;
+            }
+            String message = cursor.getMessage();
+            if (message != null) {
+                String lowered = message.toLowerCase(java.util.Locale.ROOT);
+                if (message.contains("中止") || lowered.contains("aborted")
+                        || lowered.contains("broken pipe") || lowered.contains("connection reset")) {
+                    return true;
+                }
+            }
+            cursor = cursor.getCause();
+        }
+        return false;
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Result<Void>> handleUnexpected(Exception ex,
                                                          HttpServletRequest request,
                                                          HttpServletResponse response) {
-        // 响应已提交（SSE 已开始推流）时无路可退：写不进去，也不能再改状态码
+        // 响应已提交（SSE 已开始推流）时无路可退：写不进去，也不能再改状态码。
+        // 客户端断开（切页、刷新、网络抖动）是流的正常生命周期，不该刷 WARN：
+        // 真正的异常仍然保留 WARN，便于排障。
         if (response.isCommitted()) {
-            log.warn("响应已提交，无法回写错误体：{} {} err={}",
-                    request.getMethod(), request.getRequestURI(), ex.toString());
+            if (isClientAbort(ex)) {
+                log.debug("事件流客户端已断开：{} {}", request.getMethod(), request.getRequestURI());
+            } else {
+                log.warn("响应已提交，无法回写错误体：{} {} err={}",
+                        request.getMethod(), request.getRequestURI(), ex.toString());
+            }
             return null;
         }
         log.error("unexpected error", ex);

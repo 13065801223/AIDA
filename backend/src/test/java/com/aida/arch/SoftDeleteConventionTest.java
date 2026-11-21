@@ -79,8 +79,8 @@ class SoftDeleteConventionTest {
     void softDeleteServiceExists() {
         assertThat(com.aida.common.softdelete.SoftDeleteService.class).isNotNull();
         assertThat(com.aida.common.softdelete.SoftDeleteTable.values())
-                .as("软删表白名单数量（M1：6 张；M2 新增 scheduled_task / agent_todo / bg_task）")
-                .hasSize(9);
+                .as("软删表白名单数量（M1：6；M2 +3；M3 新增 file_object / kb_document / kb_chunk / agent_memory）")
+                .hasSize(13);
     }
 
     private boolean containsDeleteFrom(Path path) {

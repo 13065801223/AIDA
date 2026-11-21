@@ -31,6 +31,10 @@ class AidaState(TypedDict, total=False):
     tool_results: list[dict[str, Any]]
     # 会话内任务清单（todo_write 覆盖式提交）；每一步注入系统提示词
     todos: list[dict[str, Any]]
+    # M3：本轮检索到的知识片段（docId/chunkId/docName/seq/score/quote），每一步注入
+    retrieval: list[dict[str, Any]]
+    # M3：本轮召回的长期记忆（id/kind/content/score）
+    memories: list[dict[str, Any]]
     # 权限策略快照（Java 下发，仅供展示/兜底）
     policy: dict[str, Any]
     # 运行限制：maxSteps / timeoutSec / maxTokens

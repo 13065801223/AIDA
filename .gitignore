@@ -52,3 +52,11 @@ docs/
 
 # ---- 本地运维/调试脚本（含口令读取、机器相关的启动器，不入库）----
 scripts/
+
+# ---- M3 派生缓存 ----
+# tree-sitter 语法缓存（正常在 AIDA_AGENT_DATA_DIR 下，这里兜住异常落点）
+**/data-gym-cache/
+# pip 在 TMP 不可写时会把临时目录建在 cwd
+pip-unpack-*/
+pip-install-*/
+pip-ephem-wheel-cache-*/

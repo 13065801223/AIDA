@@ -107,9 +107,39 @@ class TaskBusTest {
 
         worker.dispatch();
 
+        // dispatch 现在是"按主题丢到单线程执行"，不再同步阻塞调度线程：
+        // 长任务（500MB 解析）不能把别的主题一起堵死。断言前要等它跑完。
+        awaitUntil(() -> bus.acked.size() == 1 && bus.retried.size() == 1);
+
         assertThat(bus.acked).containsExactly("ok-1");
         assertThat(bus.retried).hasSize(1);
         assertThat(bus.retried.get(0)).contains("bad-1");
+    }
+
+    @Test
+    @DisplayName("长任务心跳会续租到 store（否则会被当成孤儿重领）")
+    void heartbeatForwardsToStore() {
+        TaskMessageStore store = mock(TaskMessageStore.class);
+        InProcessTaskBus bus = new InProcessTaskBus(store, props(3), new ObjectMapper());
+
+        bus.heartbeat(new TaskMessage("m9", TaskTopics.KB_INGEST, "{}", 1));
+
+        verify(store).heartbeat("m9");
+    }
+
+    private static void awaitUntil(java.util.function.BooleanSupplier condition) {
+        long deadline = System.currentTimeMillis() + 3000;
+        while (System.currentTimeMillis() < deadline) {
+            if (condition.getAsBoolean()) {
+                return;
+            }
+            try {
+                Thread.sleep(20);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
     }
 
     /** 最小假总线：只实现 worker 用到的 ack/retry/deadLetter。 */

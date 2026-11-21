@@ -99,6 +99,22 @@ public class TaskMessageStore {
         touch(id, DONE, null, null);
     }
 
+    /**
+     * 续租：只推进 updated_at（租约以它为准），不改状态、不改 attempts。
+     *
+     * <p>只对 PROCESSING 生效：任务已经 ack/重排之后再心跳一次，不能把它从终态拽回来。</p>
+     */
+    public void heartbeat(String id) {
+        try {
+            mapper.update(null, Wrappers.<TaskMessageEntity>lambdaUpdate()
+                    .eq(TaskMessageEntity::getId, id)
+                    .eq(TaskMessageEntity::getStatus, PROCESSING)
+                    .set(TaskMessageEntity::getUpdatedAt, now()));
+        } catch (Exception ex) {
+            log.warn("任务续租失败（继续执行）：id={} err={}", id, ex.toString());
+        }
+    }
+
     public void retry(String id, String error, LocalDateTime nextAttemptAt) {
         touch(id, PENDING, error, nextAttemptAt);
     }

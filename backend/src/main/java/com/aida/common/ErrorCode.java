@@ -51,6 +51,16 @@ public enum ErrorCode {
     AGENT_UNAVAILABLE(50001, "Agent 服务不可用", 502),
     AGENT_STREAM_ERROR(50002, "Agent 流式输出异常", 502),
 
+    KB_DOCUMENT_NOT_FOUND(60001, "文档不存在或已删除", 404),
+    KB_STATUS_INVALID(60002, "文档状态不允许该操作", 409),
+    KB_TYPE_NOT_ALLOWED(60003, "不支持的文件类型", 415),
+    KB_TOO_LARGE(60004, "文件超过大小上限", 413),
+    KB_EMBEDDING_NOT_CONFIGURED(60005, "尚未配置 embedding 模型", 412),
+    KB_CHUNK_NOT_FOUND(60006, "片段不存在或已删除", 404),
+    FILE_NOT_FOUND(60011, "文件不存在或已删除", 404),
+    FILE_UPLOAD_INCOMPLETE(60012, "分片未上传完整", 409),
+    FILE_STORAGE_ERROR(60013, "对象存储操作失败", 502),
+
     SYSTEM_ERROR(90001, "系统内部错误", 500),
     CONFIG_INVALID(90002, "配置不完整或非法", 500);
 

@@ -17,7 +17,12 @@ public enum SoftDeleteTable {
     // M2：定时任务可删；todo 条目随清单移除而软删（保留轨迹）
     SCHEDULED_TASK("scheduled_task"),
     AGENT_TODO("agent_todo"),
-    BG_TASK("bg_task");
+    BG_TASK("bg_task"),
+    // M3：上传文件、文档、切片、记忆都可以被用户删；删＝标记，不抹历史
+    FILE_OBJECT("file_object"),
+    KB_DOCUMENT("kb_document"),
+    KB_CHUNK("kb_chunk"),
+    AGENT_MEMORY("agent_memory");
 
     private final String tableName;
 

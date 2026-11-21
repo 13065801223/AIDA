@@ -106,14 +106,14 @@ springdoc:
     operations-sorter: method
 
 aida:
-  version: ${AIDA_APP_VERSION:0.3.0-m2}
+  version: ${AIDA_APP_VERSION:0.4.0-m3}
   request-timeout-ms: ${AIDA_REQUEST_TIMEOUT_MS:30000}
   # 本地数据目录：主密钥文件、桌面版 SQLite、转录都落这里（不写死盘符）
   data-dir: ${AIDA_DATA_DIR:${user.home}/.aida}
   features:
     echo: true
     chat: true
-    knowledge: false
+    knowledge: true
     schedule: true
     license: false
   agent:
@@ -193,8 +193,47 @@ aida:
       minio-url: ${AIDA_MINIO_URL:}
       timeout-ms: ${AIDA_INFRA_PROBE_TIMEOUT_MS:2000}
   upload:
-    max-size: 2GB
-    allow-types: pdf,docx,xlsx,png,jpg,md,txt,zip
+    # minio（dev/server，分片直传）| local（desktop，写本地盘，接口完全一致）
+    mode: ${AIDA_UPLOAD_MODE:minio}
+    max-size-bytes: ${AIDA_UPLOAD_MAX_BYTES:2147483648}
+    # S3 分片除最后一片外不得小于 5MB
+    part-size-bytes: ${AIDA_UPLOAD_PART_BYTES:8388608}
+    # 只放行【能解析成文本】的类型：允许上传却注定解析失败，比直接拒绝更糟
+    allow-types: ${AIDA_UPLOAD_ALLOW_TYPES:pdf,docx,md,markdown,txt,log,json,yaml,yml,py,java,js,ts,go,rs,sql,html}
+    presign-ttl-sec: ${AIDA_UPLOAD_PRESIGN_TTL:900}
+    max-parts: ${AIDA_UPLOAD_MAX_PARTS:2048}
+    minio:
+      endpoint: ${AIDA_MINIO_ENDPOINT:}
+      access-key: ${AIDA_MINIO_ACCESS_KEY:}
+      secret-key: ${AIDA_MINIO_SECRET_KEY:}
+      bucket: ${AIDA_MINIO_BUCKET:aida-files}
+      region: ${AIDA_MINIO_REGION:us-east-1}
+  # M3：文档流水线 + 检索 + 长时间记忆
+  knowledge:
+    enabled: ${AIDA_KB_ENABLED:true}
+    chunk-tokens: ${AIDA_KB_CHUNK_TOKENS:800}
+    chunk-overlap: ${AIDA_KB_CHUNK_OVERLAP:100}
+    # 通义 text-embedding-v3 单次 ≤10；OpenAI 官方可调到上千
+    embed-batch: ${AIDA_KB_EMBED_BATCH:10}
+    embed-retry: ${AIDA_KB_EMBED_RETRY:3}
+    dim: ${AIDA_KB_DIM:1024}
+    collection-prefix: ${AIDA_KB_COLLECTION_PREFIX:aida_kb}
+    memory-collection: ${AIDA_KB_MEMORY_COLLECTION:aida_memory}
+    search-top-k: ${AIDA_KB_SEARCH_TOP_K:20}
+    search-top-n: ${AIDA_KB_SEARCH_TOP_N:5}
+    min-score: ${AIDA_KB_MIN_SCORE:0.12}
+    memory-top-n: ${AIDA_KB_MEMORY_TOP_N:5}
+    memory-min-score: ${AIDA_KB_MEMORY_MIN_SCORE:0.12}
+    memory-dup-threshold: ${AIDA_KB_MEMORY_DUP_THRESHOLD:0.92}
+    memory-max-candidates: ${AIDA_KB_MEMORY_MAX_CANDIDATES:3}
+    max-memory-per-user: ${AIDA_KB_MEMORY_MAX_PER_USER:500}
+    ingest-timeout-sec: ${AIDA_KB_INGEST_TIMEOUT_SEC:1800}
+    temp-dir: ${AIDA_KB_TEMP_DIR:}
+    # 数据库里没有 purpose=embedding 的模型时的兜底（DeepSeek 无 embedding 接口）
+    embedding:
+      base-url: ${AIDA_KB_EMBED_BASE_URL:}
+      api-key: ${AIDA_KB_EMBED_API_KEY:}
+      model: ${AIDA_KB_EMBED_MODEL:}
   license:
     enabled: false
   hardware-check:

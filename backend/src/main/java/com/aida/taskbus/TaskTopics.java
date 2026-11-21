@@ -6,6 +6,9 @@ public final class TaskTopics {
     /** 启动一次 run（定时任务到点、手动"立即执行"）。 */
     public static final String RUN_START = "run.start";
 
+    /** 文档解析 + 切片 + 向量化（M3）。负载 {documentId}。 */
+    public static final String KB_INGEST = "kb.ingest";
+
     private TaskTopics() {
     }
 }

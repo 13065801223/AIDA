@@ -16,8 +16,9 @@ import { ApiError } from '@/api/http'
 import { applyRunEvent, itemsFromMessages, localNotice, type ChatItem } from './service'
 import { openRunStream } from './sse'
 import { listBgTasks, listTodos, type BgTaskView, type TodoItem } from '@/task/api'
+import { listCitations, type Citation } from '@/knowledge/api'
 
-type RunStatus = 'IDLE' | 'RUNNING' | 'WAITING_APPROVAL' | 'COMPLETED' | 'FAILED'
+type RunStatus = 'IDLE' | 'RUNNING' | 'WAITING_APPROVAL' | 'COMPLETED' | 'FAILED' | 'CANCELLED'
 
 /**
  * 当前会话只在**本标签页**记：刷新能恢复，新窗口/新标签页天然是空的 → 新建会话。
@@ -44,8 +45,13 @@ export const useChatStore = defineStore('chat', {
     bgTasks: [] as BgTaskView[],
     panelOpen: true,
     panelTab: 'todos' as 'todos' | 'bg' | 'timeline',
+    // M3：每条回答的引用（出处），key = runId。刷新页面后按会话重新拉取
+    citations: {} as Record<string, Citation[]>,
     // SSE 句柄不放响应式数据（AbortController 不可序列化），但 pinia 的 state 是最省事的位置
     streamController: null as AbortController | null,
+    // 主动关闭（切会话/发新消息）还是被动断开：只有后者才需要重连
+    streamClosedByUs: false,
+    reconnectTimer: null as number | null,
   }),
 
   getters: {
@@ -88,9 +94,9 @@ export const useChatStore = defineStore('chat', {
       this.error = ''
       this.todos = []
       this.bgTasks = []
+      this.citations = {}
       return created.id
     },
-
     async openSession(sessionId: string) {
       this.closeStream()
       this.currentSessionId = sessionId
@@ -104,6 +110,7 @@ export const useChatStore = defineStore('chat', {
       this.approval = null
       this.todos = []
       this.bgTasks = []
+      this.citations = {}
       this.loadingHistory = true
       try {
         // 清单与后台任务单独取：它们不属于"消息历史"，刷新页面后也要能恢复
@@ -114,6 +121,7 @@ export const useChatStore = defineStore('chat', {
         this.items = itemsFromMessages(page.items)
         this.todos = todos
         void this.refreshBgTasks()
+        void this.loadCitations(sessionId)
         const lastRunId = [...page.items].reverse().find((m) => m.runId)?.runId ?? ''
         if (!lastRunId) {
           return
@@ -195,17 +203,36 @@ export const useChatStore = defineStore('chat', {
     },
 
     // ---------------------------------------------------------------- 流
-    subscribe(runId: string, lastEventId: number) {
+    /**
+     * 订阅事件流。
+     *
+     * `attempt` 是重连次数：断线后先按真实状态对账、补拉已落库的消息，再决定要不要重连。
+     * 长 run（实测 171s）期间任何一次网络抖动都不该让用户只看到"卡在工具调用"。
+     */
+    subscribe(runId: string, lastEventId: number, attempt = 0) {
       this.closeStream()
+      this.streamClosedByUs = false
+      // onClose 与 onError 可能先后都触发（库内部还会 catch 一次），只处理第一次
+      let lost = false
+      const onLost = (error: unknown) => {
+        if (lost) {
+          return
+        }
+        lost = true
+        void this.handleStreamLost(runId, error, attempt)
+      }
       this.streamController = openRunStream(runId, lastEventId, {
         onEvent: (event) => {
-          const effect = applyRunEvent(this.items, event)
+          const effect = applyRunEvent(this.items, event, runId)
           this.items = effect.items
           if (effect.todos) {
             this.todos = effect.todos
           }
           if (effect.bgStarted) {
             void this.refreshBgTasks()
+          }
+          if (effect.citations) {
+            this.citations = { ...this.citations, [effect.citations.runId]: effect.citations.items }
           }
           if (effect.approval) {
             this.approval = effect.approval
@@ -224,34 +251,131 @@ export const useChatStore = defineStore('chat', {
             }
           }
         },
-        onClose: () => {
-          if (this.runStatus === 'RUNNING') {
-            // 服务端没发 run.completed 就断了：不谎报成功
-            this.runStatus = 'FAILED'
-            this.error = this.error || '连接已断开，可刷新页面恢复现场'
-            this.noticeOnce(`n-close-${runId}`, `连接中断：${this.error}`)
-          }
-          void this.refreshSessionsQuietly()
-        },
-        onError: (error) => {
-          if (this.runStatus !== 'COMPLETED') {
-            this.runStatus = 'FAILED'
-            this.error = error instanceof Error ? error.message : String(error)
-            this.noticeOnce(`n-err-${runId}`, `事件流异常：${this.error}`)
-          }
-        },
+        onClose: () => onLost(null),
+        onError: (error) => onLost(error),
       })
     },
 
+    /**
+     * 事件流断了之后做什么（M3 修复"总结不显示"）。
+     *
+     * 顺序很关键：**先查 run 的真实终态，再补拉消息，最后才考虑重连**。
+     * 旧实现一断线就把状态改成 FAILED，于是 run 其实跑完了、总结也已落库，
+     * 用户却只看到工具卡片，必须手动刷新才行。
+     */
+    async handleStreamLost(runId: string, error: unknown, attempt: number) {
+      // 主动关闭（切会话、发新消息、组件卸载）不处理
+      if (this.streamClosedByUs || this.currentRunId !== runId) {
+        return
+      }
+      if (this.runStatus === 'COMPLETED' || this.runStatus === 'FAILED' || this.runStatus === 'CANCELLED') {
+        void this.refreshSessionsQuietly()
+        void this.loadCitations()
+        return
+      }
+
+      const snapshot = await getRun(runId).catch(() => null)
+      if (this.currentRunId !== runId) {
+        return
+      }
+
+      const status = snapshot?.status ?? ''
+      if (status === 'COMPLETED' || status === 'FAILED' || status === 'CANCELLED') {
+        await this.catchUpMessages()
+        if (status === 'COMPLETED') {
+          this.runStatus = 'COMPLETED'
+          this.error = ''
+        } else if (status === 'CANCELLED') {
+          this.runStatus = 'CANCELLED'
+          this.noticeOnce(`n-cancel-${runId}`, '本次执行已取消', 'info')
+        } else {
+          this.runStatus = 'FAILED'
+          this.error = this.error || '执行失败，详情见上方工具卡片'
+        }
+        void this.refreshSessionsQuietly()
+        void this.loadCitations()
+        return
+      }
+
+      // run 还在跑：先补上断线期间已落库的文本，再重连续传
+      await this.catchUpMessages()
+      const maxAttempts = 6
+      if (attempt >= maxAttempts) {
+        this.runStatus = 'FAILED'
+        this.error = error instanceof Error ? error.message : '事件流中断'
+        this.noticeOnce(`n-lost-${runId}`,
+          '事件流多次重连失败：已补拉已产出的内容，稍后刷新可看到完整结果')
+        return
+      }
+      const delay = Math.min(8000, 600 * 2 ** attempt)
+      this.noticeOnce(`n-retry-${runId}`,
+        `事件流中断，${Math.round(delay / 1000)} 秒后重连（第 ${attempt + 1} 次）`, 'info')
+      this.reconnectTimer = window.setTimeout(() => {
+        this.reconnectTimer = null
+        if (this.currentRunId === runId && !this.streamClosedByUs) {
+          this.subscribe(runId, this.lastSeq, attempt + 1)
+        }
+      }, delay)
+    },
+
+    /**
+     * 用数据库里的消息对齐时间线。
+     *
+     * 事件流丢了多少都不要紧：消息在 run 过程中就已落库，这里按 key（m-{messageId}）
+     * 合并——同 key 用更完整的内容覆盖（流式可能只渲染了一半），缺的补上。
+     */
+    async catchUpMessages() {
+      const sessionId = this.currentSessionId
+      if (!sessionId) {
+        return
+      }
+      try {
+        // 分页拉到末尾：afterSeq=0 只取最早的 200 条，长会话里最新那条总结会被漏掉
+        let after = 0
+        for (let page = 0; page < 5; page += 1) {
+          const result = await listMessages(sessionId, after, 200)
+          const fromDb = itemsFromMessages(result.items)
+          const merged = [...this.items]
+          for (const incoming of fromDb) {
+            const index = merged.findIndex((item) => item.key === incoming.key)
+            if (index < 0) {
+              merged.push(incoming)
+              continue
+            }
+            const existing = merged[index]
+            if (
+              existing.kind === 'message' &&
+              incoming.kind === 'message' &&
+              incoming.content.length >= existing.content.length
+            ) {
+              merged[index] = { ...existing, content: incoming.content, streaming: false }
+            }
+          }
+          this.items = merged
+          if (!result.hasMore || result.items.length === 0) {
+            break
+          }
+          after = result.lastSeq
+        }
+      } catch {
+        // 补拉失败不影响重连：下一次会再试
+      }
+    },
+
     /** 同一个 run 的同一条提示只记一次。 */
-    noticeOnce(key: string, text: string) {
+    noticeOnce(key: string, text: string, level: 'error' | 'info' = 'error') {
       if (this.items.some((item) => item.key === key)) {
         return
       }
-      this.items = [...this.items, { kind: 'notice', key, text, level: 'error' }]
+      this.items = [...this.items, { kind: 'notice', key, text, level }]
     },
 
     closeStream() {
+      this.streamClosedByUs = true
+      if (this.reconnectTimer !== null) {
+        window.clearTimeout(this.reconnectTimer)
+        this.reconnectTimer = null
+      }
       this.streamController?.abort()
       this.streamController = null
     },
@@ -293,6 +417,23 @@ export const useChatStore = defineStore('chat', {
         this.bgTasks = await listBgTasks(undefined, 50)
       } catch {
         // 后台任务列表是辅助信息，失败不影响主流程
+      }
+    },
+
+    async loadCitations(sessionId?: string) {
+      const target = sessionId ?? this.currentSessionId
+      if (!target) {
+        return
+      }
+      try {
+        const rows = await listCitations(target)
+        const grouped: Record<string, Citation[]> = {}
+        for (const row of rows) {
+          grouped[row.runId] = grouped[row.runId] ? [...grouped[row.runId], row] : [row]
+        }
+        this.citations = { ...this.citations, ...grouped }
+      } catch {
+        // 引用是辅助信息，拉不到不影响聊天
       }
     },
 

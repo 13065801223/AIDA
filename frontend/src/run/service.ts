@@ -1,6 +1,7 @@
 import type { ApprovalView, MessageView } from './api'
 import type { RunEvent } from './sse'
 import type { TodoItem } from '@/task/api'
+import type { Citation } from '@/knowledge/api'
 
 /** 聊天时间线里的一格：消息气泡 / 工具卡片 / 一行状态提示。 */
 export type ChatItem =
@@ -17,6 +18,8 @@ export type ChatItem =
       content: string
       streaming: boolean
       createdAt?: string
+      /** 这条回答属于哪次 run：引用（出处）按 runId 关联 */
+      runId?: string
     }
   | {
       kind: 'tool'
@@ -45,6 +48,8 @@ export interface EventEffect {
   todos?: TodoItem[]
   /** 新出现的后台任务：store 据此刷新列表 */
   bgStarted?: { id: string; command: string }
+  /** 检索到的引用（出处）：按 runId 落到 store，回答下方展示 */
+  citations?: { runId: string; items: Citation[] }
 }
 
 /** 历史消息 → 时间线。只回放 user/assistant 文本，工具卡片不重放（明细在审计里）。 */
@@ -61,12 +66,18 @@ export function itemsFromMessages(messages: MessageView[]): ChatItem[] {
       content: message.content,
       streaming: false,
       createdAt: message.createdAt,
+      runId: message.runId ?? undefined,
     })
   }
   return items
 }
 
-function patchMessage(items: ChatItem[], messageId: string, patch: (item: Extract<ChatItem, { kind: 'message' }>) => void): ChatItem[] {
+function patchMessage(
+  items: ChatItem[],
+  messageId: string,
+  patch: (item: Extract<ChatItem, { kind: 'message' }>) => void,
+  runId?: string,
+): ChatItem[] {
   const key = `m-${messageId}`
   let found = false
   const next = items.map((item) => {
@@ -79,7 +90,14 @@ function patchMessage(items: ChatItem[], messageId: string, patch: (item: Extrac
     return item
   })
   if (!found) {
-    const created: ChatItem = { kind: 'message', key, role: 'assistant', content: '', streaming: true }
+    const created: ChatItem = {
+      kind: 'message',
+      key,
+      role: 'assistant',
+      content: '',
+      streaming: true,
+      runId,
+    }
     patch(created as Extract<ChatItem, { kind: 'message' }>)
     next.push(created)
   }
@@ -103,7 +121,7 @@ function patchTool(items: ChatItem[], toolCallId: string, patch: (item: Extract<
  * 保持纯函数是为了可测：所有 UI 状态变化都能用一条事件断言出来，
  * store 只负责"调用它 + 保存结果"。
  */
-export function applyRunEvent(items: ChatItem[], event: RunEvent): EventEffect {
+export function applyRunEvent(items: ChatItem[], event: RunEvent, runId?: string): EventEffect {
   const data = event.data
 
   switch (event.event) {
@@ -112,7 +130,7 @@ export function applyRunEvent(items: ChatItem[], event: RunEvent): EventEffect {
       if (!messageId) {
         return { items }
       }
-      return { items: patchMessage(items, messageId, () => undefined) }
+      return { items: patchMessage(items, messageId, () => undefined, runId) }
     }
 
     case 'message.delta': {
@@ -122,10 +140,15 @@ export function applyRunEvent(items: ChatItem[], event: RunEvent): EventEffect {
         return { items }
       }
       return {
-        items: patchMessage(items, messageId, (item) => {
-          item.content += delta
-          item.streaming = true
-        }),
+        items: patchMessage(
+          items,
+          messageId,
+          (item) => {
+            item.content += delta
+            item.streaming = true
+          },
+          runId,
+        ),
       }
     }
 
@@ -135,10 +158,24 @@ export function applyRunEvent(items: ChatItem[], event: RunEvent): EventEffect {
         return { items }
       }
       return {
-        items: patchMessage(items, messageId, (item) => {
-          item.streaming = false
-        }),
+        items: patchMessage(
+          items,
+          messageId,
+          (item) => {
+            item.streaming = false
+          },
+          runId,
+        ),
       }
+    }
+
+    case 'kb.citations': {
+      const eventRunId = String(data.runId ?? runId ?? '')
+      const raw = Array.isArray(data.items) ? (data.items as Citation[]) : []
+      if (!eventRunId || raw.length === 0) {
+        return { items }
+      }
+      return { items, citations: { runId: eventRunId, items: raw } }
     }
 
     case 'tool.start': {

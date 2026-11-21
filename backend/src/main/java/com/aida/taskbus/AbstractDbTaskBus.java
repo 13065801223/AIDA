@@ -103,4 +103,9 @@ public abstract class AbstractDbTaskBus implements TaskBus {
     public List<TaskMessage> poll(String topic, int max) {
         return store.claim(topic, max, props.getTaskbus().getLeaseSec());
     }
+
+    @Override
+    public void heartbeat(TaskMessage message) {
+        store.heartbeat(message.id());
+    }
 }

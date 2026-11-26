@@ -51,6 +51,13 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-data-redis</artifactId>
         </dependency>
+        <!-- M4：TaskBus 的 RabbitMQ 实现（server profile，验证抽象是否成立）。
+             只引入 starter-amqp（约 1.5MB），消息状态仍在 task_message 表（ADR-0003），
+             Rabbit 只负责"有新消息了"的信号。 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-amqp</artifactId>
+        </dependency>
         <!-- Lettuce 连接池需要它（spring-boot-starter-data-redis 默认不带） -->
         <dependency>
             <groupId>org.apache.commons</groupId>

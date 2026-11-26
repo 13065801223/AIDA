@@ -66,6 +66,16 @@ public enum ErrorCode {
     ATTACHMENT_TYPE_NOT_ALLOWED(60023, "不支持的附件类型", 415),
     ATTACHMENT_NOT_READY(60024, "附件尚未上传完成", 409),
 
+    // 8xxxx：IM 远程入口（M4）。SPEC §5.4 未预留该段，按"新功能新段"处理，见 M4 总结偏离点
+    CHANNEL_DENIED(80001, "该账号不在白名单，指令已丢弃", 403),
+    CHANNEL_RATE_LIMITED(80002, "远程指令过于频繁，请稍后再试", 429),
+    CHANNEL_OTP_REQUIRED(80003, "该操作需要一次性口令", 401),
+    CHANNEL_OTP_MISMATCH(80004, "口令错误", 401),
+    CHANNEL_OTP_LOCKED(80005, "口令连续错误，已锁定", 423),
+    CHANNEL_OTP_EXPIRED(80006, "口令已超时，请重新发起操作", 410),
+    CHANNEL_PIN_NOT_SET(80007, "尚未设置审批 PIN，无法远程执行高危操作", 412),
+    CHANNEL_DISABLED(80008, "远程入口未启用", 412),
+
     SYSTEM_ERROR(90001, "系统内部错误", 500),
     CONFIG_INVALID(90002, "配置不完整或非法", 500);
 

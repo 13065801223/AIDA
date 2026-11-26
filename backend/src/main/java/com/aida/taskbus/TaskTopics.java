@@ -9,6 +9,9 @@ public final class TaskTopics {
     /** 文档解析 + 切片 + 向量化（M3）。负载 {documentId}。 */
     public static final String KB_INGEST = "kb.ingest";
 
+    /** IM 入站指令（M4）。负载 {messageId}；消费侧起一次 run。 */
+    public static final String IM_INBOUND = "im.inbound";
+
     private TaskTopics() {
     }
 }

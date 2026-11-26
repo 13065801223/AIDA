@@ -1,0 +1,170 @@
+package com.aida.channel.api;
+
+import com.aida.channel.domain.ChannelType;
+import com.aida.channel.service.ChannelAccountService;
+import com.aida.channel.service.ChannelMessageService;
+import com.aida.channel.store.ChannelAccountEntity;
+import com.aida.channel.store.ChannelMessageEntity;
+import com.aida.common.Result;
+import com.aida.config.AidaProperties;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.util.List;
+
+/**
+ * 渠道管理（前端渠道页）。
+ *
+ * <p>状态探测是"尽力而为"：OpenClaw 是可选 sidecar，探测失败只影响页面上的一个灯，
+ * 不影响聊天、工具、审批任何主流程。</p>
+ */
+@Tag(name = "渠道")
+@RestController
+@RequestMapping("/api/v1/channels")
+public class ChannelAdminController {
+
+    private static final Logger log = LoggerFactory.getLogger(ChannelAdminController.class);
+
+    private final AidaProperties props;
+    private final ChannelAccountService accounts;
+    private final ChannelMessageService messages;
+
+    public ChannelAdminController(AidaProperties props, ChannelAccountService accounts,
+                                  ChannelMessageService messages) {
+        this.props = props;
+        this.accounts = accounts;
+        this.messages = messages;
+    }
+
+    @Operation(summary = "渠道总状态（含 OpenClaw 可达性，失败只降级不报错）")
+    @GetMapping("/status")
+    public Result<StatusView> status() {
+        String gateway = probeGateway();
+        return Result.ok(new StatusView(
+                props.getChannel().isEnabled(),
+                props.getChannel().getDisplayName(),
+                gateway,
+                props.getChannel().getGatewayUrl(),
+                props.getChannel().getRateLimitPerMinute(),
+                props.getChannel().getOutboundChunkSize()));
+    }
+
+    @Operation(summary = "最近消息")
+    @GetMapping("/messages")
+    public Result<List<MessageView>> messages(@RequestParam(required = false) String channel,
+                                              @RequestParam(defaultValue = "50") int limit) {
+        List<MessageView> list = messages.recent(channel, limit).stream().map(this::toView).toList();
+        return Result.ok(list);
+    }
+
+    @Operation(summary = "白名单列表")
+    @GetMapping("/accounts")
+    public Result<List<AccountView>> accounts(Authentication authentication) {
+        // 单用户阶段白名单是"这台电脑"级别的配置，不按登录用户过滤：
+        // 否则内部 bootstrap / E2E 用别的账号名建出来的记录会在页面上"消失"（真踩过）。
+        // M5 做 RBAC 时再改成按租户过滤。
+        return Result.ok(accounts.list(null).stream().map(this::toView).toList());
+    }
+
+    @Operation(summary = "登记白名单（只认自己的 wxid / QQ openid）")
+    @PostMapping("/accounts")
+    public Result<AccountView> register(@Valid @RequestBody RegisterRequest request,
+                                        Authentication authentication) {
+        String user = authentication == null ? "" : authentication.getName();
+        ChannelType type = ChannelType.parse(request.channel());
+        return Result.ok(toView(accounts.register(user, type.name(), request.externalId(),
+                request.displayName())));
+    }
+
+    @Operation(summary = "设置/重置审批 PIN（6 位数字，只写不读）")
+    @PutMapping("/accounts/{id}/pin")
+    public Result<Void> setPin(@PathVariable String id, @Valid @RequestBody PinRequest request) {
+        accounts.setPin(id, request.pin());
+        return Result.ok(null);
+    }
+
+    @Operation(summary = "移除白名单（软删：解除这个人对这台电脑的指挥权）")
+    @DeleteMapping("/accounts/{id}")
+    public Result<Void> remove(@PathVariable String id, Authentication authentication) {
+        accounts.remove(id, authentication == null ? null : authentication.getName());
+        return Result.ok(null);
+    }
+
+    // ------------------------------------------------------------------ 内部
+
+    private String probeGateway() {
+        if (!props.getChannel().isEnabled()) {
+            return "DISABLED";
+        }
+        try {
+            HttpClient client = HttpClient.newBuilder()
+                    .connectTimeout(Duration.ofMillis(props.getChannel().getGatewayProbeTimeoutMs()))
+                    .build();
+            HttpRequest request = HttpRequest.newBuilder(URI.create(props.getChannel().getGatewayUrl()))
+                    .timeout(Duration.ofMillis(props.getChannel().getGatewayProbeTimeoutMs()))
+                    .GET().build();
+            HttpResponse<Void> response = client.send(request, HttpResponse.BodyHandlers.discarding());
+            return response.statusCode() < 500 ? "UP" : "DOWN";
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            return "DOWN";
+        } catch (Exception ex) {
+            log.debug("OpenClaw 探测失败（可忽略）：{}", ex.toString());
+            return "DOWN";
+        }
+    }
+
+    private AccountView toView(ChannelAccountEntity entity) {
+        return new AccountView(entity.getId(), entity.getChannel(), entity.getExternalId(),
+                entity.getDisplayName(), entity.getPinHash() != null && !entity.getPinHash().isBlank(),
+                Boolean.TRUE.equals(entity.getEnabled()), entity.getCreatedAt());
+    }
+
+    private MessageView toView(ChannelMessageEntity entity) {
+        String content = entity.getContent();
+        if (content != null && content.length() > 120) {
+            content = content.substring(0, 120) + "…";
+        }
+        return new MessageView(entity.getId(), entity.getChannel(), entity.getPeerId(),
+                entity.getDirection(), entity.getStatus(), content, entity.getRunId(),
+                entity.getCreatedAt());
+    }
+
+    public record StatusView(boolean enabled, String displayName, String gatewayStatus,
+                             String gatewayUrl, int rateLimitPerMinute, int chunkSize) {
+    }
+
+    public record MessageView(String id, String channel, String peerId, String direction,
+                              String status, String preview, String runId, Object createdAt) {
+    }
+
+    public record AccountView(String id, String channel, String externalId, String displayName,
+                              boolean pinSet, boolean enabled, Object createdAt) {
+    }
+
+    public record RegisterRequest(@NotBlank String channel, @NotBlank String externalId,
+                                  String displayName) {
+    }
+
+    public record PinRequest(@NotBlank String pin) {
+    }
+}

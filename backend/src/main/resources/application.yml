@@ -12,6 +12,14 @@ server:
 spring:
   application:
     name: aida-backend
+  # TaskBus=rabbitmq 时才真正连接；其它 profile 不受影响（懒连接）
+  rabbitmq:
+    host: ${AIDA_RABBITMQ_HOST:127.0.0.1}
+    port: ${AIDA_RABBITMQ_PORT:5672}
+    username: ${AIDA_RABBITMQ_USER:guest}
+    password: ${AIDA_RABBITMQ_PASSWORD:guest}
+    virtual-host: ${AIDA_RABBITMQ_VHOST:/}
+    connection-timeout: ${AIDA_RABBITMQ_TIMEOUT_MS:3000}
   # 配置全部外置：优先读当前目录 / 上级目录的 .env（properties 语法），缺失不报错
   config:
     import:
@@ -215,6 +223,14 @@ aida:
     max-attachments: ${AIDA_CHAT_MAX_ATTACHMENTS:4}
     image-max-bytes: ${AIDA_CHAT_IMAGE_MAX_BYTES:10485760}
     document-max-bytes: ${AIDA_CHAT_DOC_MAX_BYTES:20971520}
+  # M4：IM 远程入口。OpenClaw 是可选 sidecar，enabled=false 时 Web 端一切照旧
+  channel:
+    enabled: ${AIDA_CHANNEL_ENABLED:false}
+    rate-limit-per-minute: ${AIDA_CHANNEL_RATE_LIMIT:30}
+    outbound-chunk-size: ${AIDA_CHANNEL_CHUNK_SIZE:2000}
+    inbound-max-chars: ${AIDA_CHANNEL_INBOUND_MAX:8000}
+    gateway-url: ${AIDA_CHANNEL_GATEWAY_URL:http://127.0.0.1:18789}
+    gateway-probe-timeout-ms: ${AIDA_CHANNEL_PROBE_TIMEOUT_MS:800}
   # M3.5：图片能力探测（"没探测过"不能当成"不支持"）
   vision:
     auto-probe: ${AIDA_VISION_AUTO_PROBE:true}

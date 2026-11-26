@@ -37,11 +37,14 @@ public class ApprovalService {
     private final ApprovalRequestMapper mapper;
     private final AidaProperties props;
     private final RunEventPublisher publisher;
+    private final org.springframework.context.ApplicationEventPublisher events;
 
-    public ApprovalService(ApprovalRequestMapper mapper, AidaProperties props, RunEventPublisher publisher) {
+    public ApprovalService(ApprovalRequestMapper mapper, AidaProperties props, RunEventPublisher publisher,
+                           org.springframework.context.ApplicationEventPublisher events) {
         this.mapper = mapper;
         this.props = props;
         this.publisher = publisher;
+        this.events = events;
     }
 
     /**
@@ -77,6 +80,9 @@ public class ApprovalService {
         data.put("reason", entity.getReason());
         data.put("expiresAt", entity.getExpiresAt().toInstant(ZoneOffset.UTC).toEpochMilli());
         publisher.publish(runId, "tool.approval_required", data);
+        // IM 远程入口据此生成一次性口令；Web 入口没有订阅者，等于无操作
+        events.publishEvent(new com.aida.common.event.ApprovalCreatedEvent(
+                runId, entity.getId(), toolName, inputDigest, entity.getEntry()));
         log.info("待审批：approval={} run={} tool={} level={} ttl={}s",
                 entity.getId(), runId, toolName, level, props.getApproval().getTtlSec());
         return entity;

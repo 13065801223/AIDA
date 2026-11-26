@@ -44,6 +44,7 @@ public class AidaProperties {
     private Upload upload = new Upload();
     private Chat chat = new Chat();
     private Vision vision = new Vision();
+    private Channel channel = new Channel();
 
     @Data
     public static class Agent {
@@ -345,5 +346,29 @@ public class AidaProperties {
         private int probeTimeoutSec = 6;
         /** 探测失败后的冷却（秒）：端点不通时不要每次打开页面都白等。 */
         private int failureCooldownSec = 600;
+    }
+
+    /**
+     * IM 远程入口（M4）。
+     *
+     * <p>{@code enabled=false} 时 {@code /internal/v1/im/**} 一律返回"未启用"，
+     * 不影响 Web 端任何功能——OpenClaw 是可选的 sidecar，连不上也不能让主流程崩。</p>
+     */
+    @Data
+    public static class Channel {
+        /** 总开关：默认关闭，由 .env 的 AIDA_CHANNEL_ENABLED 打开。 */
+        private boolean enabled = false;
+        /** 每个 peer 每分钟最多几条指令。 */
+        private int rateLimitPerMinute = 30;
+        /** 长文本分段长度（微信单条上限约 2048，留余量）。 */
+        private int outboundChunkSize = 2000;
+        /** 单条入站消息最大字符数，超出直接截断并提示。 */
+        private int inboundMaxChars = 8000;
+        /** 渠道展示名，前端渠道页用。 */
+        private String displayName = "微信 / QQ";
+        /** OpenClaw Gateway 地址：仅用于前端展示连接状态，连不上不影响任何功能。 */
+        private String gatewayUrl = "http://127.0.0.1:18789";
+        /** 探测 Gateway 的超时（毫秒）：必须短，渠道页不能因为 sidecar 没起来而卡住。 */
+        private int gatewayProbeTimeoutMs = 800;
     }
 }

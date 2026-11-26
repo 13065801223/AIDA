@@ -1,0 +1,53 @@
+import { deleteJson, getJson, postJson, putJson } from './http'
+
+export interface ChannelStatus {
+  enabled: boolean
+  displayName: string
+  /** UP / DOWN / DISABLED：DOWN 只是 sidecar 没起，不代表 AIDA 不可用 */
+  gatewayStatus: string
+  gatewayUrl: string
+  rateLimitPerMinute: number
+  chunkSize: number
+}
+
+export interface ChannelMessage {
+  id: string
+  channel: string
+  peerId: string
+  direction: string
+  status: string
+  preview: string
+  runId?: string
+  createdAt: string
+}
+
+export interface ChannelAccount {
+  id: string
+  channel: string
+  externalId: string
+  displayName: string
+  pinSet: boolean
+  enabled: boolean
+  createdAt: string
+}
+
+export const getChannelStatus = () => getJson<ChannelStatus>('/channels/status')
+
+export const listChannelMessages = (channel?: string, limit = 50) =>
+  getJson<ChannelMessage[]>(
+    `/channels/messages?limit=${limit}${channel ? `&channel=${channel}` : ''}`,
+  )
+
+export const listChannelAccounts = () => getJson<ChannelAccount[]>('/channels/accounts')
+
+export const registerChannelAccount = (body: {
+  channel: string
+  externalId: string
+  displayName?: string
+}) => postJson<ChannelAccount>('/channels/accounts', body)
+
+export const setChannelPin = (id: string, pin: string) =>
+  putJson<void>(`/channels/accounts/${id}/pin`, { pin })
+
+export const removeChannelAccount = (id: string) =>
+  deleteJson<void>(`/channels/accounts/${id}`)

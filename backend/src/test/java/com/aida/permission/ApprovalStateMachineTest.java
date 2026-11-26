@@ -37,15 +37,17 @@ class ApprovalStateMachineTest {
 
     private ApprovalRequestMapper mapper;
     private RunEventPublisher publisher;
+    private org.springframework.context.ApplicationEventPublisher events;
     private ApprovalService service;
 
     @BeforeEach
     void setUp() {
         mapper = Mockito.mock(ApprovalRequestMapper.class);
         publisher = Mockito.mock(RunEventPublisher.class);
+        events = Mockito.mock(org.springframework.context.ApplicationEventPublisher.class);
         AidaProperties props = new AidaProperties();
         props.getApproval().setTtlSec(120);
-        service = new ApprovalService(mapper, props, publisher);
+        service = new ApprovalService(mapper, props, publisher, events);
     }
 
     private ApprovalRequestEntity pending(String id, LocalDateTime expiresAt) {

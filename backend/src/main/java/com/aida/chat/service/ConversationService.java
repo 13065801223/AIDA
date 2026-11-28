@@ -9,6 +9,7 @@ import com.aida.common.ErrorCode;
 import com.aida.common.Ulid;
 import com.aida.common.softdelete.SoftDeleteService;
 import com.aida.common.softdelete.SoftDeleteTable;
+import com.aida.permission.domain.PermissionMode;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -110,6 +111,35 @@ public class ConversationService {
             entity.setTitle(trim(titleIfEmpty, TITLE_MAX));
         }
         sessionMapper.updateById(entity);
+    }
+
+    // ------------------------------------------------------------------ 权限档位（M5-P1）
+
+    /**
+     * 读会话的权限档位；会话不存在返回 STRICT（判定链上宁可更严）。
+     *
+     * <p>刻意不缓存：档位是安全边界，用户刚改完就该在**下一次工具调用**生效。
+     * 一次工具调用多一次主键查询，代价可以忽略（会话页一次也就几条）。</p>
+     */
+    public String permissionModeOf(String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) {
+            return PermissionMode.STRICT.name();
+        }
+        ChatSessionEntity entity = sessionMapper.selectById(sessionId);
+        if (entity == null || entity.getPermissionMode() == null) {
+            return PermissionMode.STRICT.name();
+        }
+        return PermissionMode.parse(entity.getPermissionMode()).name();
+    }
+
+    /** 改会话档位。只允许改自己名下的会话。 */
+    public ChatSessionEntity setPermissionMode(String sessionId, String userId, String mode) {
+        ChatSessionEntity entity = requireSession(sessionId, userId);
+        entity.setPermissionMode(PermissionMode.parse(mode).name());
+        entity.setUpdatedAt(now());
+        sessionMapper.updateById(entity);
+        log.info("会话权限档位已更新：session={} mode={}", sessionId, entity.getPermissionMode());
+        return entity;
     }
 
     // ------------------------------------------------------------------ 消息

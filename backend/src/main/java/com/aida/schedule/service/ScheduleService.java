@@ -278,7 +278,7 @@ public class ScheduleService {
         String traceId = "sched-" + Ulid.next();
         // 定时任务的输入是纯文本 prompt：附件只能由人发起（远程入口同理）
         RunService.StartResult result = runService.start(sessionId, task.getPrompt(),
-                java.util.List.of(), task.getUserId(), traceId);
+                java.util.List.of(), java.util.List.of(), task.getUserId(), traceId);
         ScheduledTaskEntity patch = new ScheduledTaskEntity();
         patch.setId(taskId);
         patch.setLastRunId(result.runId());

@@ -166,7 +166,7 @@ export const useChatStore = defineStore('chat', {
      * `attachments` 是**已上传完成**的附件（fileId 必须有）。上传与发送分开，
      * 是因为"传一半断了"和"消息发不出去"是两种失败，提示与重试都不同。
      */
-    async send(text: string, attachments: ChatAttachment[] = []) {
+    async send(text: string, attachments: ChatAttachment[] = [], skills: string[] = []) {
       const content = text.trim()
       const ready = attachments.filter((item) => item.status === 'ready' && item.fileId)
       if ((!content && ready.length === 0) || this.busy) {
@@ -183,7 +183,7 @@ export const useChatStore = defineStore('chat', {
           fileId: item.fileId as string,
           kind: item.kind,
           caption: item.caption || undefined,
-        })))
+        })), skills)
         this.items = [
           ...this.items,
           {

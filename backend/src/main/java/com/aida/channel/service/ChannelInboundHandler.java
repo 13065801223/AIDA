@@ -78,8 +78,9 @@ public class ChannelInboundHandler implements TaskSubscriber {
         }
         String sessionId = ensureSession(msg, userId);
         try {
+            // 技能不支持远程指定：远程入口选不了"这一轮用哪个手册"，一律只给目录
             RunService.StartResult result = runService.start(sessionId, msg.getContent(),
-                    List.of(), userId, "im-" + messageId);
+                    List.of(), List.of(), userId, "im-" + messageId);
             messages.markProcessing(messageId, sessionId, result.runId());
             log.info("远程指令已起 run：channel={} message={} run={} session={}",
                     msg.getChannel(), messageId, result.runId(), sessionId);

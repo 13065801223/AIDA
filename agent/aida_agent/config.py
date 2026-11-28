@@ -141,6 +141,35 @@ class Settings(BaseSettings):
     # 判定请求超时（秒），超时按 DENY 处理（fail-closed）
     decision_timeout_sec: int = 10
 
+    # ---------------------------------------------------------------- Skill（M5-P2）
+    # skills/<name>/SKILL.md 的根目录；留空 = <data_dir>/skills
+    # 目录（name + description）进系统提示，全文由 load_skill 工具按需加载。
+    skills_dir: str = ""
+    # 单个 SKILL.md 全文上限（字符）；超过截断并告知模型
+    skill_max_chars: int = 6000
+    # 目录最多注入多少个技能（防止有人放了 200 个 skill 把提示词撑爆）
+    skill_max_items: int = 40
+
+    # ---------------------------------------------------------------- MCP（M5-P2）
+    # 总开关：关掉后不读配置、不拉进程、不注入外部工具
+    mcp_enabled: bool = True
+    # 配置路径；留空 = <data_dir>/mcp.json
+    mcp_config_path: str = ""
+    # 一次 run 开始前等待 MCP 就绪的上限（秒）；超时按"少几个工具"继续
+    mcp_ready_timeout_sec: int = 25
+    # 单次 tools/call 超时（秒）：超时即杀进程，下次调用重拉
+    mcp_call_timeout_sec: int = 60
+    # 进程启动 + 握手超时（秒）：首次 npx 下载包可能很慢，给宽一点
+    mcp_start_timeout_sec: int = 90
+    # 空闲这么久之后 ping 一次确认还活着（秒）
+    mcp_heartbeat_sec: int = 45
+    # 连续启动失败多少次后暂停自动重试
+    mcp_max_restarts: int = 5
+    # 重试退避基数（秒）：第 n 次失败等 base * 2^(n-1)，上限 30s
+    mcp_restart_backoff_sec: float = 2.0
+    # 空闲多久回收连接（秒）；0 = 不回收。远程连接与 node 进程都不该常驻
+    mcp_idle_shutdown_sec: int = 900
+
     # ---------------------------------------------------------------- Checkpointer
     # redis（dev/server）| sqlite（desktop）| memory（单测）
     checkpoint_backend: str = "redis"

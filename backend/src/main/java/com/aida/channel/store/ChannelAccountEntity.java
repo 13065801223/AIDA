@@ -32,6 +32,10 @@ public class ChannelAccountEntity {
     @TableField("pin_hash")
     private String pinHash;
 
+    /** 该通道的审批策略：STRICT（口令）/ TRUSTED（自动批准并审计）/ READONLY（拒绝 CONFIRM） */
+    @TableField("permission_mode")
+    private String permissionMode;
+
     private Boolean enabled;
 
     @TableField("created_at")

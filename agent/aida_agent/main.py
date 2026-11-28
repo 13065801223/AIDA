@@ -15,6 +15,11 @@ M3 新增：
   POST /internal/v1/kb/ingest             解析 + 切片 + 向量化（同步等待，由 TaskBus 驱动）
   POST /internal/v1/kb/search             检索（必须带 userId 过滤）
   POST /internal/v1/kb/forget             文档软删后清理向量
+
+M5 新增：
+  GET  /internal/v1/mcp/status            外部 MCP server 与工具状态（排障/界面展示）
+  POST /internal/v1/mcp/reload            重读 mcp.json 并重拉进程
+  POST /internal/v1/mcp/probe             用给定配置起一次临时客户端，返回工具清单
 """
 
 from __future__ import annotations
@@ -30,7 +35,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import __version__, kb, winenv
+from . import __version__, kb, mcp, skills, winenv
 from .backend import CALLBACK_HEADER
 from .config import settings
 from .echo import stream_echo
@@ -93,6 +98,10 @@ class RunPayload(BaseModel):
     userId: str = ""
     embedding: dict[str, Any] | None = None
     knowledge: dict[str, Any] = Field(default_factory=dict)
+    # M5：账号级 MCP 服务（env/headers 已由 backend 解密）与技能目录/本轮选中
+    mcpServers: list[dict[str, Any]] = Field(default_factory=list)
+    skills: list[dict[str, Any]] = Field(default_factory=list)
+    activeSkills: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class ResumePayload(BaseModel):
@@ -134,7 +143,21 @@ async def lifespan(_: FastAPI):
             logger.warning("GUI 应用在本进程内无法显示窗口。%s", winenv.launcher_hint())
     else:
         logger.info("桌面自检通过：%s", winenv.describe())
+
+    # M5-P2：技能目录（首次启动播种示例）+ MCP 巡检。
+    # 都不阻塞启动：MCP 进程留到第一次 run 才拉（见 RunExecutor._prepare_mcp）。
+    try:
+        skills.seed_examples()
+        names = skills.names()
+        logger.info("技能目录：%d 个%s", len(names), ("（" + "、".join(names) + "）") if names else "")
+    except Exception as exc:  # noqa: BLE001 - 技能是加分项
+        logger.warning("技能目录初始化失败（忽略）：%s", exc)
+    if settings.mcp_enabled:
+        mcp.load()
+        mcp.start_monitor()
+        logger.info("MCP 配置：%s", mcp.status())
     yield
+    await mcp.shutdown()
     if _checkpointer is not None:
         close = getattr(_checkpointer, "aclose", None)
         if close is not None:
@@ -227,6 +250,48 @@ async def cancel_run(run_id: str) -> dict:
 @app.get("/internal/v1/bg-tasks")
 async def list_bg_tasks(run_id: str | None = None) -> dict:
     return {"items": bg.list_tasks(run_id), "running": bg.running_count()}
+
+
+@app.get("/internal/v1/mcp/status")
+async def mcp_status() -> dict:
+    payload = mcp.status()
+    payload["skills"] = skills.names()
+    return payload
+
+
+@app.post("/internal/v1/mcp/reload")
+async def mcp_reload() -> dict:
+    """重读 mcp.json 并重拉进程（改了配置不用重启 agent）。"""
+    await mcp.reload()
+    return mcp.status()
+
+
+class McpProbePayload(BaseModel):
+    """探测用的临时配置：字段与下发给 run 的 spec 一致（见 McpServerService.resolved）。"""
+    key: str = "probe"
+    name: str = ""
+    transport: str = "stdio"
+    command: str = ""
+    args: list[str] = Field(default_factory=list)
+    url: str = ""
+    env: dict[str, str] = Field(default_factory=dict)
+    headers: dict[str, str] = Field(default_factory=dict)
+    timeoutSec: float = 60
+    startTimeoutSec: float = 90
+
+
+@app.post("/internal/v1/mcp/probe")
+async def mcp_probe(payload: McpProbePayload) -> dict:
+    """测试连接：临时起一个客户端拉 tools/list，无论成败都把原因带回去。"""
+    from .mcp.config import parse_payload
+
+    spec = payload.model_dump()
+    spec["timeoutSec"] = payload.timeoutSec
+    spec["startTimeoutSec"] = payload.startTimeoutSec
+    specs = parse_payload([spec])
+    if not specs:
+        return {"ok": False, "tools": [], "error": "配置不完整（stdio 需要 command，http/sse 需要 url）"}
+    return await mcp.probe(specs[0])
 
 
 @app.get("/internal/v1/bg-tasks/{task_id}/output")

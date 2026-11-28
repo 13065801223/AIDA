@@ -35,6 +35,10 @@ public class ChatSessionEntity {
     /** 归档与删除是两个独立维度（ADR-0002），不要合并。 */
     private Boolean archived;
 
+    /** STRICT / TRUSTED / READONLY（M5-P1）：只影响 CONFIRM 级工具，见 PermissionMode。 */
+    @TableField("permission_mode")
+    private String permissionMode;
+
     @TableField("created_at")
     private LocalDateTime createdAt;
 

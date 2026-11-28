@@ -109,7 +109,13 @@ TOOL_POLICY: dict[str, tuple[str, str]] = {
     "browser_close": (ALLOW, "关闭浏览器"),
     "browser_click": (CONFIRM, "点击网页元素（可能触发提交/下单/发送）"),
     "browser_fill": (CONFIRM, "填写网页表单（可能包含账号密码）"),
+    # M5
+    "load_skill": (ALLOW, "读取技能说明（只读）"),
 }
+
+# MCP 工具（mcp__<server>__<tool>）在 agent 侧只做 UI 预估：一律 CONFIRM。
+# 真正的 deny 表与白名单在 Java（McpToolPolicy），这里放宽就等于绕过判定。
+MCP_PREFIX = "mcp__"
 
 
 def _system_dirs() -> list[Path]:
@@ -247,6 +253,9 @@ def estimate_level(tool_name: str, tool_input: dict | None) -> tuple[str, str]:
         return classify_bash(str(data.get("command", "")))
     if tool_name in ("write_file", "edit_file"):
         return classify_write_path(str(data.get("path", "")))
+    if tool_name.startswith(MCP_PREFIX):
+        # 外部工具我们不知道它做什么；预估按最保守的 CONFIRM，等 Java 给结论
+        return CONFIRM, "外部 MCP 工具（默认需确认）"
     return TOOL_POLICY.get(tool_name, (CONFIRM, f"未归档工具 {tool_name}"))
 
 

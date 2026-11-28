@@ -19,7 +19,8 @@ from typing import Any
 
 from langgraph.errors import GraphRecursionError
 
-from .. import kb
+from .. import kb, mcp
+from ..backend.skill_client import SkillClient
 from ..config import settings
 from ..llm import build_chat_model, build_messages
 from ..llm.client import ModelSpec
@@ -99,6 +100,10 @@ class RunExecutor:
         handed_off = False
         try:
             spec = ModelSpec.from_payload(payload.get("model"))
+            # M5-P2：MCP 是懒启动的，第一次 run 才拉起外部进程。
+            # 给它一个有界等待（默认 25s），超时不是失败——只是这轮少几个外部工具；
+            # 放在 _build_config 之前，是因为 bind_tools 只认已经拉到的工具清单。
+            await self._prepare_mcp(run_id, payload)
             conf = self._build_config(payload, session_id, spec, sink, callback_base, max_steps)
 
             # M3：检索与记忆召回在进图之前做——图里每步都会注入同一份背景资料，
@@ -122,6 +127,7 @@ class RunExecutor:
                     conf, payload, prepared.parts if prepared else None),
                 "run_id": run_id,
                 "session_id": session_id,
+                "user_id": str(payload.get("userId") or ""),
                 "entry": entry,
                 "step": 0,
                 "pending_tool": None,
@@ -132,6 +138,8 @@ class RunExecutor:
                 "todos": payload.get("todos") or [],
                 "retrieval": retrieval,
                 "memories": memories,
+                "skills": payload.get("skills") or [],
+                "active_skills": payload.get("activeSkills") or [],
                 "error": None,
                 "usage": {},
                 "compacted": 0,
@@ -238,12 +246,31 @@ class RunExecutor:
                 "llm": bound,
                 "utility_llm": llm,
                 "decisions": decisions,
+                "skill_client": SkillClient.from_request(base, str(payload.get("userId") or "")),
             },
             # 硬约束：recursion_limit = maxSteps * 3
             "recursion_limit": max(3, max_steps * 3),
         }
 
     # ------------------------------------------------------------------ 知识库（M3）
+
+    # ------------------------------------------------------------------ MCP（M5）
+
+    async def _prepare_mcp(self, run_id: str, payload: dict | None = None) -> None:
+        """确保外部 MCP 工具就绪；任何异常都只意味着本轮没有外部工具。
+
+        账号级配置（payload.mcpServers，含解密后的密钥）在这里合并进 manager：
+        换了 Key / 加了服务，下一条消息就生效，不用重启 agent。
+        """
+        try:
+            if payload is not None:
+                mcp.configure(payload.get("mcpServers"))
+            await mcp.ensure_ready()
+            ready = mcp.tool_schemas()
+            if ready:
+                logger.info("MCP 工具已注入：run=%s %d 个", run_id, len(ready))
+        except Exception as exc:  # noqa: BLE001 - 外部进程不能影响主链路
+            logger.warning("MCP 装配失败（本轮无外部工具）：run=%s err=%s", run_id, exc)
 
     async def _prepare_knowledge(self, payload: dict, session_id: str, run_id: str,
                                  query: str) -> tuple[Any, list[dict], list[dict]]:

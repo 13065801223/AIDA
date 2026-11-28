@@ -102,6 +102,14 @@ public class ChannelAdminController {
         return Result.ok(null);
     }
 
+    @Operation(summary = "设置通道审批策略（STRICT=口令 / TRUSTED=自动批准 / READONLY=拒绝 CONFIRM）")
+    @PutMapping("/accounts/{id}/permission")
+    public Result<AccountView> setPermission(@PathVariable String id,
+                                             @Valid @RequestBody PermissionRequest request) {
+        ChannelAccountEntity row = accounts.setPermissionMode(id, request.mode());
+        return Result.ok(toView(row));
+    }
+
     @Operation(summary = "移除白名单（软删：解除这个人对这台电脑的指挥权）")
     @DeleteMapping("/accounts/{id}")
     public Result<Void> remove(@PathVariable String id, Authentication authentication) {
@@ -136,7 +144,8 @@ public class ChannelAdminController {
     private AccountView toView(ChannelAccountEntity entity) {
         return new AccountView(entity.getId(), entity.getChannel(), entity.getExternalId(),
                 entity.getDisplayName(), entity.getPinHash() != null && !entity.getPinHash().isBlank(),
-                Boolean.TRUE.equals(entity.getEnabled()), entity.getCreatedAt());
+                Boolean.TRUE.equals(entity.getEnabled()), accounts.modeOf(entity),
+                entity.getCreatedAt());
     }
 
     private MessageView toView(ChannelMessageEntity entity) {
@@ -158,7 +167,11 @@ public class ChannelAdminController {
     }
 
     public record AccountView(String id, String channel, String externalId, String displayName,
-                              boolean pinSet, boolean enabled, Object createdAt) {
+                              boolean pinSet, boolean enabled, String permissionMode,
+                              Object createdAt) {
+    }
+
+    public record PermissionRequest(@NotBlank String mode) {
     }
 
     public record RegisterRequest(@NotBlank String channel, @NotBlank String externalId,

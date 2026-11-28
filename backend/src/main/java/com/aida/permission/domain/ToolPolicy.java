@@ -29,7 +29,9 @@ public final class ToolPolicy {
             Map.entry("browser_screenshot", new Decision(PermissionLevel.ALLOW, "网页截图")),
             Map.entry("browser_close", new Decision(PermissionLevel.ALLOW, "关闭浏览器")),
             Map.entry("browser_click", new Decision(PermissionLevel.CONFIRM, "点击网页元素（可能触发提交/下单/发送）")),
-            Map.entry("browser_fill", new Decision(PermissionLevel.CONFIRM, "填写网页表单（可能包含账号密码）"))
+            Map.entry("browser_fill", new Decision(PermissionLevel.CONFIRM, "填写网页表单（可能包含账号密码）")),
+            // M5：读本机技能手册，只读且不触发外部动作
+            Map.entry("load_skill", new Decision(PermissionLevel.ALLOW, "读取技能说明（只读）"))
     );
 
     private ToolPolicy() {

@@ -9,7 +9,8 @@ import TaskPanel from '@/components/task/TaskPanel.vue'
 import CitationList from '@/components/knowledge/CitationList.vue'
 import { useRouter } from 'vue-router'
 import { useChatStore } from '@/run/store'
-import { activateModel, getActiveModel, listModels, type ModelView } from '@/run/api'
+import { activateModel, getActiveModel, listModels, setSessionPermission, type ModelView } from '@/run/api'
+import { listSkills, type SkillView } from '@/api/skill'
 import {
   MAX_ATTACHMENTS,
   formatSize,
@@ -45,6 +46,58 @@ const visionAvailable = computed(() =>
 const currentModel = computed(
   () => chatModels.value.find((row) => row.id === activeModelId.value) ?? null,
 )
+
+/**
+ * 会话权限档位（M5-P1）：与渠道页同一套三档，判定仍在 Java。
+ * 默认 STRICT——未显式选择时绝不放宽。
+ */
+const permissionMode = computed(() => chat.currentSession?.permissionMode || 'STRICT')
+
+/**
+ * 技能选择（M5-P2 续）：只列启用的；选中 = 这一轮把全文预注入。
+ * 不选也能用——目录照样在系统提示里，模型会自己判断要不要 load_skill。
+ */
+const availableSkills = ref<SkillView[]>([])
+const selectedSkills = ref<string[]>([])
+
+async function loadSkills() {
+  try {
+    availableSkills.value = (await listSkills()).filter((item) => item.enabled)
+  } catch {
+    // 技能库拿不到不影响聊天
+  }
+}
+
+const MODE_TEXT: Record<string, string> = {
+  STRICT: '严格审批',
+  TRUSTED: '免审批',
+  READONLY: '只读',
+}
+
+async function changePermission(mode: string) {
+  const session = chat.currentSession
+  if (!session) return
+  if (mode === 'TRUSTED') {
+    try {
+      await ElMessageBox.confirm(
+        '开启后，本会话中需要确认的操作将不再弹窗，直接执行并写入审计。确定？',
+        '开启免审批',
+        { type: 'warning', confirmButtonText: '开启', cancelButtonText: '取消' },
+      )
+    } catch {
+      return
+    }
+  }
+  try {
+    const updated = await setSessionPermission(session.id, mode)
+    // 就地更新列表里的那一条：重新拉整张会话表会让当前 run 的流断掉
+    const index = chat.sessions.findIndex((item) => item.id === session.id)
+    if (index >= 0) chat.sessions.splice(index, 1, { ...chat.sessions[index], ...updated })
+    ElMessage.success(`已切换为${MODE_TEXT[mode] || mode}，下一条消息即生效`)
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '切换失败')
+  }
+}
 
 /** 拉可选的 chat 模型（禁用/软删的不会出现在这里）。 */
 async function loadChatModels() {
@@ -239,8 +292,10 @@ async function send() {
     return
   }
   const attachments = pending.value.filter((item) => item.status === 'ready')
+  const skills = [...selectedSkills.value]
   input.value = ''
-  const ok = await chat.send(text, attachments)
+  selectedSkills.value = []
+  const ok = await chat.send(text, attachments, skills)
   if (ok) {
     clearPending()
   } else if (chat.error && chat.errorCode !== 50003) {
@@ -281,6 +336,7 @@ onMounted(async () => {
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : String(error))
   }
+  await loadSkills()
   // 能力探测（P3）：后端在 /models/active 里会顺手探一次，这里只负责呈现三态
   try {
     await loadChatModels()
@@ -321,6 +377,18 @@ onBeforeUnmount(() => {
           <el-tag :type="STATUS_TYPE[chat.runStatus]" effect="light" round size="small">
             {{ STATUS_TEXT[chat.runStatus] }}
           </el-tag>
+          <el-select
+            v-if="chat.currentSession"
+            :model-value="permissionMode"
+            size="small"
+            class="chat__mode"
+            title="本会话的审批档位"
+            @change="changePermission"
+          >
+            <el-option label="严格审批" value="STRICT" />
+            <el-option label="免审批（自动批准+审计）" value="TRUSTED" />
+            <el-option label="只读（拒绝改动）" value="READONLY" />
+          </el-select>
           <el-button v-if="chat.busy" text size="small" type="danger" @click="chat.cancel">
             取消
           </el-button>
@@ -494,6 +562,23 @@ onBeforeUnmount(() => {
         <div class="chat__actions">
           <div class="chat__tools">
             <el-button text size="small" :disabled="chat.busy" @click="pickFiles">附件</el-button>
+            <el-select
+              v-if="availableSkills.length"
+              v-model="selectedSkills"
+              multiple
+              collapse-tags
+              collapse-tags-tooltip
+              size="small"
+              class="chat__skills"
+              placeholder="技能（本轮预加载）"
+            >
+              <el-option
+                v-for="item in availableSkills"
+                :key="item.id"
+                :label="item.name"
+                :value="item.id"
+              />
+            </el-select>
             <span v-if="visionHint" class="chat__hint chat__hint--warn">{{ visionHint }}</span>
             <span v-else class="chat__hint">{{ attachLimitHint }}</span>
           </div>
@@ -575,6 +660,16 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+/* 技能多选：够放下两个 tag，再多就折叠 */
+.chat__skills {
+  width: 180px;
+}
+
+/* 档位下拉：窄一点，别把"取消/任务面板"挤走 */
+.chat__mode {
+  width: 150px;
 }
 
 .chat__list {

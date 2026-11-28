@@ -24,13 +24,13 @@ from langchain_core.messages import AIMessage, AIMessageChunk, SystemMessage, To
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import interrupt
 
-from .. import compaction
+from .. import compaction, skills
 from ..config import settings
 from ..digest import input_digest
 from ..ids import ulid
 from ..policy import DENY, estimate_level, floor_deny
 from ..tools import execute_tool, has_tool, is_state_tool, todo
-from ..tools.result import ERR_INVALID_ARGUMENT, ToolResult
+from ..tools.result import ERR_INVALID_ARGUMENT, ERR_NOT_FOUND, ToolResult
 from . import cancel
 from .state import AidaState
 
@@ -102,6 +102,27 @@ def _with_todos(messages: list, todos: list[dict]) -> list:
     同一份清单反复出现，白烧上下文；而提示词需要它，所以每次调用现拼。
     """
     snippet = todo.render_for_prompt(todos)
+    if not snippet:
+        return messages
+    context = SystemMessage(content=snippet)
+    if messages and getattr(messages[0], "type", "") == "system":
+        return [messages[0], context, *messages[1:]]
+    return [context, *messages]
+
+
+# --------------------------------------------------------------------- 技能目录注入
+
+def _with_skills(messages: list, state: AidaState) -> list:
+    """技能目录 + 本轮选中的全文，做成**临时** system 消息（M5-P2）。
+
+    与清单、背景资料同样的理由：目录是"当前装了什么"，每步都可能变；
+    写进历史会让它反复出现并占用上下文，而提示词又确实需要它。
+    全文平时不在这里——模型要的时候走 ``load_skill``；
+    用户在聊天栏里显式选中的技能例外：那说明"这一轮就按它做"，直接给全文。
+    """
+    blocks = [skills.render_catalog(state.get("skills") or []) or skills.catalog_text(),
+              skills.render_active(state.get("active_skills") or [])]
+    snippet = "\n\n".join(block for block in blocks if block)
     if not snippet:
         return messages
     context = SystemMessage(content=snippet)
@@ -190,6 +211,7 @@ async def agent(state: AidaState, config: RunnableConfig) -> dict:
     # 便宜的三层压缩在每次调模型前跑，不产生额外模型调用
     messages = compaction.shrink_before_call(list(state["messages"]))
     messages = _with_todos(messages, list(state.get("todos") or []))
+    messages = _with_skills(messages, state)
     messages = _with_context(messages, list(state.get("retrieval") or []),
                              list(state.get("memories") or []))
 
@@ -321,6 +343,49 @@ def _deny_text(reason: str, tool_name: str) -> str:
             "系统会把这个结果如实返回给用户；不要用其他方式重试同一操作。")
 
 
+async def _apply_skill(args: dict, state: AidaState, conf: dict) -> tuple[ToolResult, dict]:
+    """``load_skill``：取全文并落盘（脚本要给 bash 用，必须落到真实路径）。
+
+    顺序：本轮预加载 → backend 内部接口 → 磁盘兜底。
+    三条路都走不通时把"有哪些技能"回给模型，让它改口而不是重试同一个名字。
+    """
+    name = str((args or {}).get("name") or "").strip()
+    active = list(state.get("active_skills") or [])
+    payload = skills.pick(name, active)
+    source = "本轮预加载"
+    if payload is None:
+        client = conf.get("skill_client")
+        if client is not None:
+            payload = await client.fetch(name)
+            source = "技能库"
+    if payload is None:
+        payload = skills.load(name)
+        source = "磁盘"
+    if payload is None:
+        available = [str(item.get("name")) for item in (state.get("skills") or []) if item.get("name")]
+        listing = "、".join(available) or "（本机没有已启用的技能）"
+        return ToolResult.failure(ERR_NOT_FOUND, f"没有名为「{name}」的技能。可用：{listing}"), {}
+
+    directory = skills.materialize(payload, str(state.get("user_id") or ""))
+    lines = [f"# 技能：{payload.get('name') or name}"]
+    description = str(payload.get("description") or "").strip()
+    if description:
+        lines.append(description)
+    lines.append(f"（来源：{source}）")
+    if directory is not None:
+        lines.append(f"技能目录：{directory}")
+        if payload.get("files"):
+            lines.append("脚本已落盘，用 bash 在该目录下执行：" + skills.describe_files(payload.get("files")))
+    lines.append("")
+    limit = max(500, settings.skill_max_chars)
+    content = str(payload.get("content") or "")
+    truncated = len(content) > limit
+    lines.append(content[:limit] + ("\n…[技能全文已截断]" if truncated else ""))
+    text = "\n".join(lines)
+    return ToolResult.success(text, data={"name": payload.get("name"), "path": str(directory or "")},
+                              truncated=truncated), {}
+
+
 def _apply_todo(args: dict, state: AidaState, sink, run_id: str) -> tuple[ToolResult, dict]:
     """``todo_write``：只改本 run 的 state，并发事件给前端任务面板。"""
     items = todo.normalize((args or {}).get("todos"))
@@ -403,6 +468,9 @@ async def tools(state: AidaState, config: RunnableConfig) -> dict:
             if blocked:
                 status = "DENIED"
                 result = ToolResult.failure("PERMISSION_DENIED", _deny_text(blocked, name))
+            elif name == "load_skill":
+                # 技能全文要现取（backend / 磁盘）并落盘，比普通工具多一步，但仍不碰外部世界
+                result, extra_state = await _apply_skill(args, state, conf)
             elif is_state_tool(name):
                 # 清单不碰机器，只改 state；没有 IO，因此也不需要"执行"
                 result, extra_state = _apply_todo(args, state, sink, run_id)

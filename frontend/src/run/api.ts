@@ -7,6 +7,8 @@ export interface SessionView {
   status: string
   lastMessageAt: string | null
   createdAt: string
+  /** STRICT / TRUSTED / READONLY（M5-P1）：只影响 CONFIRM 级工具 */
+  permissionMode?: string
 }
 
 /** 消息上的附件（历史回显用；内容不在这里，只有元数据）。 */
@@ -73,6 +75,11 @@ export function deleteSession(id: string): Promise<{ id: string; softDeleted: bo
   return deleteJson(`/sessions/${encodeURIComponent(id)}`)
 }
 
+/** 会话权限档位：改完下一条消息的第一次工具判定就生效（后端不回缓存）。 */
+export function setSessionPermission(sessionId: string, mode: string): Promise<SessionView> {
+  return putJson<SessionView>(`/sessions/${encodeURIComponent(sessionId)}/permission`, { mode })
+}
+
 export function listMessages(sessionId: string, afterSeq = 0, limit = 200): Promise<{
   items: MessageView[]
   lastSeq: number
@@ -94,10 +101,13 @@ export function sendMessage(
   sessionId: string,
   text: string,
   attachments: SendAttachmentRef[] = [],
+  /** 本轮要预加载的技能 id（聊天栏里选中的） */
+  skills: string[] = [],
 ): Promise<SendResult> {
   return postJson<SendResult>(`/sessions/${encodeURIComponent(sessionId)}/messages`, {
     text,
     attachments,
+    skills,
   })
 }
 

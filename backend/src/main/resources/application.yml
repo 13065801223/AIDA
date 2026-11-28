@@ -231,6 +231,14 @@ aida:
     inbound-max-chars: ${AIDA_CHANNEL_INBOUND_MAX:8000}
     gateway-url: ${AIDA_CHANNEL_GATEWAY_URL:http://127.0.0.1:18789}
     gateway-probe-timeout-ms: ${AIDA_CHANNEL_PROBE_TIMEOUT_MS:800}
+  # M5-P2：外部 MCP 工具。deny 表内置在 McpToolPolicy（不可被规则覆盖），
+  # 这里只配"哪些工具可以免确认"——属于部署决策，跟着安装包一起审阅。
+  mcp:
+    # 部署级白名单（账号级白名单在 mcp_server.allow_tools 里，两者取并集）
+    allow-tools: ${AIDA_MCP_ALLOW_TOOLS:}
+    # 下发给 agent 的超时：单次工具调用 / 启动握手
+    call-timeout-sec: ${AIDA_MCP_CALL_TIMEOUT_SEC:60}
+    start-timeout-sec: ${AIDA_MCP_START_TIMEOUT_SEC:90}
   # M3.5：图片能力探测（"没探测过"不能当成"不支持"）
   vision:
     auto-probe: ${AIDA_VISION_AUTO_PROBE:true}

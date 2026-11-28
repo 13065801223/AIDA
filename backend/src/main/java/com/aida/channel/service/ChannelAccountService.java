@@ -3,6 +3,7 @@ package com.aida.channel.service;
 import com.aida.channel.store.ChannelAccountEntity;
 import com.aida.channel.store.ChannelAccountMapper;
 import com.aida.common.Ulid;
+import com.aida.permission.domain.PermissionMode;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -119,6 +120,44 @@ public class ChannelAccountService {
 
     public boolean hasPin(ChannelAccountEntity account) {
         return account != null && account.getPinHash() != null && !account.getPinHash().isBlank();
+    }
+
+    // ------------------------------------------------------------------ 渠道权限策略
+
+    /** 每次 CONFIRM 都要一次性口令（默认，与 M4 行为一致）。 */
+    public static final String MODE_STRICT = PermissionMode.STRICT.name();
+    /** 自动批准 CONFIRM 并写审计：给"自己手机上的通道"用，免得每条指令都要口令。 */
+    public static final String MODE_TRUSTED = PermissionMode.TRUSTED.name();
+    /** 拒绝一切 CONFIRM：只允许读类操作，适合临时把电脑借给别人看。 */
+    public static final String MODE_READONLY = PermissionMode.READONLY.name();
+
+    /**
+     * 非法值一律退回 STRICT：安全策略出错时必须往严的方向退。
+     *
+     * <p>三档的定义与 Web 会话共用 {@link PermissionMode}，两边只有一处实现——
+     * 否则"远程免审批 / 本机只读"迟早会演进成两套语义。</p>
+     */
+    public static String normalizeMode(String raw) {
+        return PermissionMode.parse(raw).name();
+    }
+
+    public String modeOf(ChannelAccountEntity account) {
+        return account == null ? MODE_STRICT : normalizeMode(account.getPermissionMode());
+    }
+
+    /** 改通道的审批策略。DENY 级工具不受影响（它们不走审批，直接硬拒）。 */
+    public ChannelAccountEntity setPermissionMode(String id, String mode) {
+        ChannelAccountEntity row = mapper.selectById(id);
+        if (row == null) {
+            throw new IllegalArgumentException("白名单记录不存在");
+        }
+        String normalized = normalizeMode(mode);
+        row.setPermissionMode(normalized);
+        row.setUpdatedAt(LocalDateTime.now(ZoneOffset.UTC));
+        mapper.updateById(row);
+        log.info("渠道权限已更新：channel={} externalId={} mode={}",
+                row.getChannel(), mask(row.getExternalId()), normalized);
+        return row;
     }
 
     /** 校验 PIN。空摘要视为未设置，直接 false。 */

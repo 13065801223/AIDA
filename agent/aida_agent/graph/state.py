@@ -20,6 +20,8 @@ class AidaState(TypedDict, total=False):
     messages: Annotated[list[AnyMessage], add_messages]
     run_id: str
     session_id: str
+    # M5：技能落盘要按用户分目录（多用户时互不覆盖）
+    user_id: str
     entry: Literal["WEB", "SCHEDULE", "WECHAT", "API"]
     # 已消耗的步数（一次 LLM 调用 = 1 步）
     step: int
@@ -35,6 +37,9 @@ class AidaState(TypedDict, total=False):
     retrieval: list[dict[str, Any]]
     # M3：本轮召回的长期记忆（id/kind/content/score）
     memories: list[dict[str, Any]]
+    # M5：技能目录（id/name/description）与本轮显式选中的技能全文
+    skills: list[dict[str, Any]]
+    active_skills: list[dict[str, Any]]
     # 权限策略快照（Java 下发，仅供展示/兜底）
     policy: dict[str, Any]
     # 运行限制：maxSteps / timeoutSec / maxTokens

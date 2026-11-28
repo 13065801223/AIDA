@@ -15,8 +15,10 @@ import com.aida.common.Ulid;
 import com.aida.common.event.RunFinishedEvent;
 import com.aida.config.AidaProperties;
 import com.aida.internal.LocalEndpoint;
+import com.aida.mcp.service.McpServerService;
 import com.aida.model.service.ModelProviderService;
 import com.aida.permission.service.ToolCallService;
+import com.aida.skill.service.SkillService;
 import com.aida.run.RunChannel;
 import com.aida.run.RunChannelRegistry;
 import com.aida.run.RunEvent;
@@ -78,6 +80,9 @@ public class RunService {
     private final ToolCallService toolCalls;
     private final CancelSignal cancelSignal;
     private final ApplicationEventPublisher events;
+    /** M5：外部工具与技能都随 run 下发（密钥只在这次请求的内存里）。 */
+    private final McpServerService mcpServers;
+    private final SkillService skills;
 
     public RunService(AidaProperties props, AgentClient agentClient, RunChannelRegistry registry,
                       RunRepository repository, RunEventBus bus, RunEventWriter eventWriter,
@@ -86,6 +91,7 @@ public class RunService {
                       SessionLocks locks, LocalEndpoint localEndpoint,
                       TodoService todos, BgTaskService bgTasks, ToolCallService toolCalls,
                       CancelSignal cancelSignal, ApplicationEventPublisher events,
+                      McpServerService mcpServers, SkillService skills,
                       @Qualifier("aidaRunExecutor") ExecutorService executor) {
         this.props = props;
         this.agentClient = agentClient;
@@ -103,6 +109,8 @@ public class RunService {
         this.toolCalls = toolCalls;
         this.cancelSignal = cancelSignal;
         this.events = events;
+        this.mcpServers = mcpServers;
+        this.skills = skills;
         this.executor = executor;
     }
 
@@ -117,7 +125,7 @@ public class RunService {
     }
 
     public StartResult start(String sessionId, String text, List<AttachmentService.Input> attachmentInputs,
-                             String user, String traceId) {
+                             List<String> skillIds, String user, String traceId) {
         boolean hasText = text != null && !text.isBlank();
         List<AttachmentService.Input> inputs = attachmentInputs == null ? List.of() : attachmentInputs;
         if (!hasText && inputs.isEmpty()) {
@@ -155,17 +163,21 @@ public class RunService {
             body.put("input", input);
             body.put("history", history);
             body.put("model", modelPayload(model));
-            body.put("policy", policySnapshot(session.getEntry()));
+            body.put("policy", policySnapshot(session.getEntry(), session.getPermissionMode()));
             body.put("limits", limits());
             // 清单随 run 下发：服务重启后图 state 没了，但"做到哪一步"不该丢
             body.put("todos", todos.activeItems(sessionId));
             body.put("callbackBase", localEndpoint.baseUrl());
             // M3：检索与记忆都要 userId 做隔离；embedding 配置随请求下发，密钥不落 agent 盘
-            body.put("userId", user == null ? "" : user);
+            String runUser = user == null ? "" : user;
+            body.put("userId", runUser);
             body.put("embedding", embeddingPayload());
             body.put("knowledge", knowledgePayload());
+            // M5：外部工具（含密钥，每次解密下发）与技能目录；activeSkills 是本轮预加载的全文
+            body.put("mcpServers", mcpServers.payloadForRun(runUser));
+            body.put("skills", skills.catalog(runUser));
+            body.put("activeSkills", activeSkillPayload(runUser, skillIds));
 
-            String runUser = user == null ? "" : user;
             executor.submit(() -> relay(runId, sessionId, runUser, body, channel, traceId, false));
             handedOff = true;
             log.info("run 已启动：run={} session={} model={}", runId, sessionId, model.model());
@@ -276,7 +288,8 @@ public class RunService {
         }
         log.info("重跑 run：from={} session={}", runId, sessionId);
         // 附件不重放：它已经绑在原来那条消息上，历史里会以占位符出现
-        return start(sessionId, prompt, List.of(), user, traceId);
+        // 重跑只重放文本：原先选中的技能不跟着重放（用户可能就是想换个方式再来一次）
+        return start(sessionId, prompt, List.of(), List.of(), user, traceId);
     }
 
     /**
@@ -591,9 +604,37 @@ public class RunService {
         return payload;
     }
 
-    private Map<String, Object> policySnapshot(String entry) {
-        // 规则实体由 agent 在需要时向后端要判定结果，这里只下发"入口 + 是否允许自动批准"
-        return Map.of("entry", entry == null ? "WEB" : entry, "autoApproveAllowed", true);
+    /**
+     * 本轮预加载的技能（聊天栏里选中的那几个）。
+     *
+     * <p>为什么预加载全文而不是只给名字：选了技能就是"这一轮按它做"，
+     * 再让模型多走一次 load_skill 往返既慢又可能被它忽略。没选中的技能仍然只进目录。</p>
+     */
+    private List<Map<String, Object>> activeSkillPayload(String userId, List<String> skillIds) {
+        if (skillIds == null || skillIds.isEmpty()) {
+            return List.of();
+        }
+        List<Map<String, Object>> payload = new ArrayList<>();
+        for (String id : skillIds) {
+            if (id == null || id.isBlank() || payload.size() >= 10) {
+                continue;
+            }
+            try {
+                payload.add(skills.full(userId, id));
+            } catch (RuntimeException ex) {
+                log.warn("技能预加载失败，已跳过：id={} err={}", id, ex.toString());
+            }
+        }
+        return payload;
+    }
+
+    private Map<String, Object> policySnapshot(String entry, String permissionMode) {
+        // 规则实体由 agent 在需要时向后端要判定结果，这里只下发"入口 + 档位"
+        // 档位仅用于 agent 侧拼提示词与排障；真正判定仍只认 Java（SPEC §8.4）
+        return Map.of(
+                "entry", entry == null ? "WEB" : entry,
+                "permissionMode", permissionMode == null ? "STRICT" : permissionMode,
+                "autoApproveAllowed", true);
     }
 
     private Map<String, Object> limits() {

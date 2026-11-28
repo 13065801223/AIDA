@@ -6,7 +6,7 @@ import {
   listChannelAccounts,
   listChannelMessages,
   registerChannelAccount, removeChannelAccount,
-  setChannelPin,
+  setChannelPermission, setChannelPin,
   type ChannelAccount,
   type ChannelMessage,
   type ChannelStatus,
@@ -98,6 +98,28 @@ async function removeAccount(account: ChannelAccount) {
   }
 }
 
+async function changeMode(account: ChannelAccount, mode: string) {
+  const label = mode === 'TRUSTED' ? '免审批' : mode === 'READONLY' ? '只读' : '严格'
+  if (mode === 'TRUSTED') {
+    try {
+      await ElMessageBox.confirm(
+        `开启后，来自 ${account.externalId} 的高危操作将不再询问口令，直接执行并写入审计。确定？`,
+        '开启免审批',
+        { type: 'warning', confirmButtonText: '开启', cancelButtonText: '取消' },
+      )
+    } catch {
+      return
+    }
+  }
+  try {
+    await setChannelPermission(account.id, mode)
+    ElMessage.success(`已切换为${label}`)
+    await load()
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '切换失败')
+  }
+}
+
 function openPin(account: ChannelAccount) {
   pinDialog.value = { visible: true, account, pin: '' }
 }
@@ -178,6 +200,19 @@ onMounted(load)
             <el-tag :type="row.pinSet ? 'success' : 'warning'" effect="plain" size="small">
               {{ row.pinSet ? '已设置' : '未设置' }}
             </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="通道权限" width="190">
+          <template #default="{ row }">
+            <el-select
+              :model-value="row.permissionMode"
+              size="small"
+              @change="(mode: string) => changeMode(row, mode)"
+            >
+              <el-option label="严格（每次口令）" value="STRICT" />
+              <el-option label="免审批（自动批准）" value="TRUSTED" />
+              <el-option label="只读（拒绝改动）" value="READONLY" />
+            </el-select>
           </template>
         </el-table-column>
         <el-table-column label="操作" width="180">

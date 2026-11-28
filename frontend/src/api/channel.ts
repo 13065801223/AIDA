@@ -28,6 +28,8 @@ export interface ChannelAccount {
   displayName: string
   pinSet: boolean
   enabled: boolean
+  /** STRICT=每次都要口令 / TRUSTED=自动批准并审计 / READONLY=拒绝 CONFIRM */
+  permissionMode: string
   createdAt: string
 }
 
@@ -48,6 +50,9 @@ export const registerChannelAccount = (body: {
 
 export const setChannelPin = (id: string, pin: string) =>
   putJson<void>(`/channels/accounts/${id}/pin`, { pin })
+
+export const setChannelPermission = (id: string, mode: string) =>
+  putJson<ChannelAccount>(`/channels/accounts/${id}/permission`, { mode })
 
 export const removeChannelAccount = (id: string) =>
   deleteJson<void>(`/channels/accounts/${id}`)

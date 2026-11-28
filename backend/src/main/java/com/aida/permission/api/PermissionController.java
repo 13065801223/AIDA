@@ -4,6 +4,7 @@ import com.aida.common.Result;
 import com.aida.common.Ulid;
 import com.aida.common.softdelete.SoftDeleteService;
 import com.aida.common.softdelete.SoftDeleteTable;
+import com.aida.permission.domain.McpToolPolicy;
 import com.aida.permission.domain.PermissionLevel;
 import com.aida.permission.domain.ToolPolicy;
 import com.aida.permission.service.PermissionEngine;
@@ -15,6 +16,8 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -42,15 +45,19 @@ import java.util.Map;
 @RequestMapping("/api/v1")
 public class PermissionController {
 
+    private static final Logger log = LoggerFactory.getLogger(PermissionController.class);
+
     private final PermRuleMapper permRuleMapper;
     private final PermissionEngine engine;
     private final SoftDeleteService softDeleteService;
+    private final McpToolPolicy mcpToolPolicy;
 
     public PermissionController(PermRuleMapper permRuleMapper, PermissionEngine engine,
-                                SoftDeleteService softDeleteService) {
+                                SoftDeleteService softDeleteService, McpToolPolicy mcpToolPolicy) {
         this.permRuleMapper = permRuleMapper;
         this.engine = engine;
         this.softDeleteService = softDeleteService;
+        this.mcpToolPolicy = mcpToolPolicy;
     }
 
     @Operation(summary = "策略规则列表")
@@ -121,6 +128,42 @@ public class PermissionController {
         return Result.ok(null);
     }
 
+    /**
+     * 批量调整优先级（前端拖拽排序后调用）。
+     *
+     * <p>为什么不在前端逐行 PUT：一次拖拽会改动 N 行的 priority，逐行发请求时
+     * 中间态是"两条规则同优先级"，判定引擎在那一刻可能按错的顺序命中。
+     * 这里一次提交、一次失效缓存，顺序要么全对要么全不变。</p>
+     *
+     * <p>priority 用 10 的步长重排（10/20/30…），给人工插入留出空隙。</p>
+     */
+    @Operation(summary = "批量调整规则优先级（拖拽排序）")
+    @PutMapping("/permissions/rules/order")
+    @PreAuthorize("hasAnyRole('ADMIN')")
+    public Result<List<RuleView>> reorder(@Valid @RequestBody RuleOrderRequest request) {
+        List<String> ids = request.ids() == null ? List.of() : request.ids();
+        if (ids.isEmpty()) {
+            return Result.fail(com.aida.common.ErrorCode.BAD_REQUEST);
+        }
+        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        int priority = 10;
+        List<RuleView> views = new ArrayList<>(ids.size());
+        for (String id : ids) {
+            PermRuleEntity entity = permRuleMapper.selectById(id);
+            if (entity == null) {
+                continue;  // 已被别人删掉的规则跳过，不让整次排序失败
+            }
+            entity.setPriority(priority);
+            entity.setUpdatedAt(now);
+            permRuleMapper.updateById(entity);
+            views.add(toView(entity));
+            priority += 10;
+        }
+        engine.invalidate();
+        log.info("权限规则顺序已更新：{} 条", views.size());
+        return Result.ok(views);
+    }
+
     @Operation(summary = "工具清单 + 当前默认策略级别")
     @GetMapping("/tools")
     public Result<List<ToolView>> tools() {
@@ -129,6 +172,22 @@ public class PermissionController {
                 views.add(new ToolView(name, decision.level().name(), decision.reason())));
         views.sort((a, b) -> a.name().compareTo(b.name()));
         return Result.ok(views);
+    }
+
+    /**
+     * MCP 工具的部署期策略（M5-P2 验收 4）。
+     *
+     * <p>只读展示：白名单来自配置不是运行期数据，界面上能看见"哪些外部工具免确认"
+     * 就够了，不给在线编辑入口——改它属于部署决策。</p>
+     */
+    @Operation(summary = "MCP 工具策略（白名单 / 高危语义）")
+    @GetMapping("/permissions/mcp")
+    public Result<McpPolicyView> mcpPolicy() {
+        return Result.ok(new McpPolicyView(McpToolPolicy.PREFIX, mcpToolPolicy.allowPatterns(),
+                List.of("delete*", "remove*", "drop*", "truncate*", "purge*", "unlink*", "rm*",
+                        "exec*", "execute*", "shell*", "spawn*", "eval*",
+                        "shutdown*", "reboot*", "format*", "kill*", "terminate*",
+                        "getenv*", "printenv*", "env_dump*")));
     }
 
     private RuleView toView(PermRuleEntity entity) {
@@ -147,6 +206,13 @@ public class PermissionController {
     }
 
     public record RuleUpdateRequest(String pattern, String level, Integer priority, Boolean enabled) {
+    }
+
+    /** 拖拽排序：ids 顺序即最终优先级顺序（越小越优先）。 */
+    public record RuleOrderRequest(List<String> ids) {
+    }
+
+    public record McpPolicyView(String prefix, List<String> allowTools, List<String> denyPatterns) {
     }
 
     public record ToolView(String name, String level, String reason) {

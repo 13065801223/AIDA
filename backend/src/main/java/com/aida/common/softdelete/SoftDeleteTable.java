@@ -22,7 +22,10 @@ public enum SoftDeleteTable {
     FILE_OBJECT("file_object"),
     KB_DOCUMENT("kb_document"),
     KB_CHUNK("kb_chunk"),
-    AGENT_MEMORY("agent_memory");
+    AGENT_MEMORY("agent_memory"),
+    // M5：外部工具与技能都是"账号资产"，删＝下架，历史保留（排障要看"他当时装了什么"）
+    MCP_SERVER("mcp_server"),
+    SKILL("skill");
 
     private final String tableName;
 

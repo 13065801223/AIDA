@@ -40,6 +40,9 @@ public class AgentClient {
     private static final String HEADER_INTERNAL_TOKEN = "X-Internal-Token";
     private static final String HEADER_CALLBACK_BASE = "X-AIDA-Callback-Base";
 
+    /** agent 的 MCP 内部路径（status / probe / reload 都在这个前缀下）。 */
+    private static final String MCP_PATH = "/internal/v1/mcp";
+
     private final AidaProperties props;
     private final ObjectMapper objectMapper;
     private final LocalEndpoint localEndpoint;
@@ -115,6 +118,23 @@ public class AgentClient {
         String path = trimTrailingSlash(baseUrl()) + props.getAgent().getBgTasksPath() + "/"
                 + taskId + "/output?max_chars=" + Math.max(0, maxChars) + "&offset=" + Math.max(0, offset);
         return getJson(path, "读取后台任务输出");
+    }
+
+    // ------------------------------------------------------------------ MCP（M5）
+
+    /** MCP 运行状态（进程是否在跑、工具数、重启次数）。agent 不可达时返回空 Map。 */
+    public Map<String, Object> mcpStatus() {
+        return getJson(trimTrailingSlash(baseUrl()) + MCP_PATH + "/status", "查询 MCP 状态");
+    }
+
+    /**
+     * 测试连接：让 agent 用给定配置起一次临时客户端并拉 tools/list。
+     *
+     * <p>超时给到 240s：stdio 服务首次 {@code npx} / {@code uvx} 要下载包，30s 根本不够；
+     * 这里宁可让用户多等，也不要让他看到"配置没问题但一直超时"。</p>
+     */
+    public Map<String, Object> mcpProbe(Map<String, Object> spec) {
+        return postJson(trimTrailingSlash(baseUrl()) + MCP_PATH + "/probe", spec, 240, "MCP 连接测试");
     }
 
     // ------------------------------------------------------------------ 知识库（M3）

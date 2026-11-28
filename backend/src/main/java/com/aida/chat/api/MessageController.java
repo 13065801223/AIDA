@@ -47,8 +47,8 @@ public class MessageController {
                 : request.attachments().stream()
                 .map(item -> new AttachmentService.Input(item.fileId(), item.kind(), item.caption()))
                 .toList();
-        RunService.StartResult started = runService.start(id, request.text(), inputs, user,
-                TraceIdHolder.current());
+        RunService.StartResult started = runService.start(id, request.text(), inputs,
+                request.skills() == null ? List.of() : request.skills(), user, TraceIdHolder.current());
         return Result.ok(new SendResult(started.runId(), started.userMessageId(), started.userMessageSeq()));
     }
 

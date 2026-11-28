@@ -1,0 +1,19 @@
+{
+  "_comment": "AIDA 的 MCP server 清单。博查用内置连接器：\"command\": \"@aida/bocha\"（不需要 uvx/GitHub，Key 放 env.BOCHA_API_KEY）。复制到 <AIDA_AGENT_DATA_DIR>/mcp.json（或用 AIDA_AGENT_MCP_CONFIG 指到本文件）后重启 agent 或在 /internal/v1/mcp/reload 触发重载。格式与 Claude Desktop / Cursor 的 mcpServers 一致，仅多认 enabled / startTimeoutSec / timeoutSec。",
+  "mcpServers": {
+    "context7": {
+      "command": "npx",
+      "args": ["-y", "@upstash/context7-mcp@4.9.1"],
+      "enabled": true,
+      "startTimeoutSec": 120,
+      "timeoutSec": 60
+    },
+    "everything": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-everything@2.4.0"],
+      "enabled": false,
+      "startTimeoutSec": 120,
+      "timeoutSec": 30
+    }
+  }
+}

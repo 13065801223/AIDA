@@ -19,6 +19,9 @@ export const router = createRouter({
     { path: '/knowledge', name: 'knowledge', component: () => import('@/views/KnowledgeView.vue') },
     { path: '/schedules', name: 'schedules', component: () => import('@/views/ScheduleView.vue') },
     { path: '/channels', name: 'channels', component: () => import('@/views/ChannelView.vue') },
+    { path: '/permissions', name: 'permissions', component: () => import('@/views/PermissionView.vue') },
+    { path: '/mcp', name: 'mcp', component: () => import('@/views/McpView.vue') },
+    { path: '/skills', name: 'skills', component: () => import('@/views/SkillView.vue') },
     { path: '/settings', name: 'settings', component: () => import('@/views/SettingsView.vue') },
     // M0 的回显页保留：链路自检时还能用，不删已验收的能力
     { path: '/echo', name: 'echo', component: () => import('@/views/EchoView.vue') },

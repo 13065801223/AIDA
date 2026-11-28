@@ -19,6 +19,7 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -88,6 +89,21 @@ public class SessionController {
         return Result.ok(new DeleteResult(id, true));
     }
 
+    /**
+     * 设置会话的权限档位（M5-P1 验收 1/2）。
+     *
+     * <p>改完**下一条消息的第一次工具判定**就生效：判定链每次都回表读档位，
+     * 不做缓存，所以不存在"改了要重启才生效"。缓存在这里不是优化，是隐患。</p>
+     */
+    @Operation(summary = "设置会话权限档位（STRICT / TRUSTED / READONLY）")
+    @PutMapping("/{id}/permission")
+    public Result<SessionView> setPermission(@PathVariable String id,
+                                             @Valid @RequestBody PermissionModeRequest request,
+                                             Authentication authentication) {
+        String user = requireUser(authentication);
+        return Result.ok(toView(conversationService.setPermissionMode(id, user, request.mode())));
+    }
+
     private String requireUser(Authentication authentication) {
         if (authentication == null || !authentication.isAuthenticated()) {
             throw new BizException(ErrorCode.UNAUTHORIZED);
@@ -97,7 +113,8 @@ public class SessionController {
 
     private SessionView toView(ChatSessionEntity entity) {
         return new SessionView(entity.getId(), entity.getTitle(), entity.getEntry(),
-                entity.getStatus(), entity.getLastMessageAt(), entity.getCreatedAt());
+                entity.getStatus(), entity.getLastMessageAt(), entity.getCreatedAt(),
+                entity.getPermissionMode());
     }
 
     private MessageView toView(ChatMessageEntity entity, List<ChatAttachmentEntity> rows) {
@@ -110,7 +127,12 @@ public class SessionController {
     }
 
     public record SessionView(String id, String title, String entry, String status,
-                              LocalDateTime lastMessageAt, LocalDateTime createdAt) {
+                              LocalDateTime lastMessageAt, LocalDateTime createdAt,
+                              String permissionMode) {
+    }
+
+    /** mode 只收三档；非法值由 ConversationService 收敛成 STRICT，不报错（安全方向退让）。 */
+    public record PermissionModeRequest(@NotBlank @Size(max = 16) String mode) {
     }
 
     public record MessageView(String id, String runId, Long seq, String role, String content,
@@ -133,7 +155,9 @@ public class SessionController {
      */
     public record SendMessageRequest(
             @Size(max = 8000) String text,
-            @Size(max = 50) List<@Valid AttachmentInput> attachments
+            @Size(max = 50) List<@Valid AttachmentInput> attachments,
+            /** M5：本轮要预加载的技能 id（聊天栏里选中的）；不传=只用目录 */
+            @Size(max = 10) List<@Size(max = 32) String> skills
     ) {
     }
 

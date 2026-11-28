@@ -12,11 +12,18 @@ shell:   bash_output（后台任务按偏移量拉输出）
 browser: browser_open / browser_goto / browser_click / browser_fill /
          browser_screenshot / browser_extract / browser_close
 
+M5 新增：
+skill:   load_skill（读 skills/<name>/SKILL.md 全文）
+mcp:     外部 MCP server 暴露的工具，名字统一 ``mcp__<server>__<tool>``，
+         schema 由 server 的 tools/list 动态生成（见 aida_agent/mcp）
+
 约定：
 - schema 用 OpenAI function-calling 格式（``{"type":"function","function":{...}}``），
   与 SPEC §3.4「只做 OpenAI 兼容」一致，不再出现 Anthropic 的 input_schema。
 - 处理器统一 ``async (dict) -> ToolResult``；同步实现用 to_thread 丢到线程池，
   避免 bash/剪贴板的阻塞调用卡住事件循环（SSE 心跳会因此停摆）。
+- **``mcp`` 只在函数内部延迟导入**：``mcp.tool`` 依赖 ``tools.result``，包级互相
+  import 会得到半个模块（循环导入）。延迟导入把这条边断开，代价是一次 dict 查找。
 """
 
 from __future__ import annotations
@@ -24,7 +31,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Awaitable, Callable
 
-from . import apps, browser, clipboard, files, shell, todo
+from . import apps, browser, clipboard, files, shell, skill, todo
 from .result import ERR_INVALID_ARGUMENT, ERR_INTERNAL, ToolResult
 
 Handler = Callable[[dict[str, Any]], Awaitable[ToolResult]]
@@ -308,6 +315,7 @@ TOOL_SPECS: list[dict[str, Any]] = [
             "parameters": {"type": "object", "properties": {}, "required": []},
         },
     },
+    skill.SPEC,
 ]
 
 HANDLERS: dict[str, Handler] = {
@@ -334,18 +342,39 @@ HANDLERS: dict[str, Handler] = {
 
 # 不执行 IO 的"状态工具"：由 tools 节点直接处理（清单只改 state 与发事件）。
 # 它们仍然参与权限判定（Java ToolPolicy 登记为 ALLOW），只是没有 handler。
-STATE_TOOLS: frozenset[str] = frozenset({todo.SPEC["function"]["name"]})
+STATE_TOOLS: frozenset[str] = frozenset({
+    todo.SPEC["function"]["name"],
+    # load_skill 要读本轮 state（预加载的技能）与 conf（backend 客户端），只能由节点处理
+    skill.SPEC["function"]["name"],
+})
 
 TOOL_NAMES: tuple[str, ...] = tuple(HANDLERS) + tuple(STATE_TOOLS)
 
 
 def tool_schemas() -> list[dict[str, Any]]:
-    """OpenAI 兼容的工具清单（可直接喂给 ChatOpenAI.bind_tools）。"""
-    return TOOL_SPECS
+    """OpenAI 兼容的工具清单（可直接喂给 ChatOpenAI.bind_tools）。
+
+    内置工具 + 已就绪的 MCP 工具。MCP 未就绪时只是"少了几个工具"，
+    不会让 bind_tools 失败——这是 MCP 故障不影响主链路的落点。
+    """
+    schemas = list(TOOL_SPECS)
+    try:
+        from .. import mcp
+
+        schemas.extend(mcp.tool_schemas())
+    except Exception as exc:  # noqa: BLE001 - 外部能力不能拖垮工具装配
+        import logging
+
+        logging.getLogger(__name__).warning("MCP 工具清单装配失败（忽略）：%s", exc)
+    return schemas
 
 
 def has_tool(name: str) -> bool:
-    return name in HANDLERS or name in STATE_TOOLS
+    if name in HANDLERS or name in STATE_TOOLS:
+        return True
+    from .. import mcp
+
+    return mcp.has_tool(name)
 
 
 def is_state_tool(name: str) -> bool:
@@ -357,6 +386,11 @@ async def execute_tool(name: str, args: dict[str, Any]) -> ToolResult:
         # 走到这里说明节点没拦截：这属于代码缺陷，不能静默成功
         return ToolResult.failure(ERR_INTERNAL, f"状态工具 {name} 必须由图节点处理")
     handler = HANDLERS.get(name)
-    if handler is None:
-        return ToolResult.failure(ERR_INVALID_ARGUMENT, f"未知工具：{name}")
-    return await handler(args or {})
+    if handler is not None:
+        return await handler(args or {})
+    from .. import mcp
+
+    if mcp.has_tool(name):
+        # MCP 工具与内置工具同构：同样的入参、同样的 ToolResult、同样的权限判定
+        return await mcp.call(name, args or {})
+    return ToolResult.failure(ERR_INVALID_ARGUMENT, f"未知工具：{name}")

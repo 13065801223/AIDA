@@ -51,3 +51,5 @@ class AidaState(TypedDict, total=False):
     compacted: int
     # token_guard 的判定结果，仅用于条件边路由
     need_compact: bool
+    # 任务卡（M5-P3）：{goal, constraints[]}，每步注入提示词，压缩时原样保留
+    task_card: dict[str, Any]

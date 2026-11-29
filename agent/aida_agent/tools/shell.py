@@ -18,9 +18,9 @@ M2 起还承担"后台跑"：命令统一由 ``bg`` 模块启动（输出写文�
 
 from __future__ import annotations
 
-from .. import config
+from .. import config, sandbox
 from . import bg
-from .result import ERR_EXEC_FAILED, ERR_TIMEOUT, ToolResult
+from .result import ERR_EXEC_FAILED, ERR_SANDBOX, ERR_TIMEOUT, ToolResult
 
 
 def run_bash(command: str, run_in_background: bool = False) -> ToolResult:
@@ -36,6 +36,14 @@ def run_bash(command: str, run_in_background: bool = False) -> ToolResult:
 
     try:
         task = bg.start(command)
+    except sandbox.SandboxUnavailable as exc:
+        # fail-closed：宁可不执行，也不把一条没约束的命令放出去
+        return ToolResult.failure(
+            ERR_SANDBOX,
+            f"沙箱不可用，已拒绝执行：{exc}。"
+            "需要临时放开可设置 AIDA_AGENT_SANDBOX_FAIL_CLOSED=false 或 AIDA_AGENT_SANDBOX_MODE=off。",
+            data={"sandbox": sandbox.describe("bash")},
+        )
     except OSError as exc:
         return ToolResult.failure(ERR_EXEC_FAILED, f"无法启动命令：{type(exc).__name__}: {exc}")
 
@@ -65,6 +73,25 @@ def run_bash(command: str, run_in_background: bool = False) -> ToolResult:
     body = text
     if truncated:
         body += f"\n…[输出已截断，共 {total} 字符]"
+    blocked = sandbox.kill_reason(task.process)
+    if blocked:
+        # 被沙箱终止：这不是"命令写错了"，而是"系统按住了它"，两句话必须能分开
+        return ToolResult.failure(
+            ERR_SANDBOX,
+            f"命令被沙箱终止：{blocked}。\n{body or '(无输出)'}",
+            data={"exitCode": exit_code, "truncated": truncated, "bgTaskId": task.id,
+                  "sandboxReason": blocked, "sandbox": sandbox.describe("bash")},
+        )
+    if sandbox.memory_ceiling_hit(task.process) and exit_code not in (0, None):
+        # 分配被作业上限按住 → 进程多半死于 MemoryError；这跟"命令写错了"不是一回事
+        limit_mb = sandbox.limits_for("bash").memory_mb
+        return ToolResult.failure(
+            ERR_SANDBOX,
+            f"命令触到内存预算（{limit_mb} MB）后被终止，AIDA 主进程未受影响。\n"
+            f"{body or '(无输出)'}",
+            data={"exitCode": exit_code, "bgTaskId": task.id,
+                  "sandboxReason": f"内存达到上限 {limit_mb} MB", "sandbox": sandbox.describe("bash")},
+        )
     if exit_code not in (0, None):
         body = f"命令退出码 {exit_code}\n{body or '(无输出)'}"
         return ToolResult.failure(

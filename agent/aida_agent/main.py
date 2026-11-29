@@ -356,6 +356,13 @@ class KbForgetPayload(BaseModel):
     collectionPrefix: str = "aida_kb"
 
 
+class MemoryForgetPayload(BaseModel):
+    memoryIds: list[str] = []
+    userId: str = ""
+    collection: str = ""
+    dim: int = 0
+
+
 @app.post("/internal/v1/kb/ingest")
 async def kb_ingest(payload: KbIngestPayload) -> dict:
     runtime = kb.runtime_from(payload.model_dump(), session_id="", run_id=payload.documentId)
@@ -426,6 +433,28 @@ async def kb_search(payload: KbSearchPayload) -> dict:
     finally:
         await runtime.close()
     return {"hits": [{k: v for k, v in hit.items() if k != "text"} for hit in hits]}
+
+
+@app.post("/internal/v1/kb/memory/forget")
+async def memory_forget(payload: MemoryForgetPayload) -> dict:
+    """删除长期记忆的向量点（界面删记忆后由 backend 调用）。
+
+    向量库没有"软删"：不删掉的话，下一次召回仍会把用户刚删的那条取回来。
+    集合名按维度推导（``aida_memory_{dim}``），只删给定 id，不碰别人的。
+    """
+    ids = [item for item in (payload.memoryIds or []) if item]
+    if not ids:
+        return {"deleted": 0}
+    dim = payload.dim or int(config.settings.kb_dim)
+    collection = payload.collection or f"aida_memory_{int(dim)}"
+    store = kb.store_instance()
+    try:
+        store.delete_ids(collection, ids)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("清理记忆向量失败：collection=%s err=%s", collection, exc)
+        return {"deleted": 0, "error": str(exc)}
+    logger.info("记忆向量已清理：user=%s count=%s", payload.userId, len(ids))
+    return {"deleted": len(ids)}
 
 
 @app.post("/internal/v1/kb/forget")

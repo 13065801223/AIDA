@@ -2,6 +2,9 @@ package com.aida.channel.service;
 
 import com.aida.channel.store.ChannelAccountEntity;
 import com.aida.channel.store.ChannelAccountMapper;
+import com.aida.common.BizException;
+import com.aida.common.ErrorCode;
+import com.aida.common.OwnershipGuard;
 import com.aida.common.Ulid;
 import com.aida.permission.domain.PermissionMode;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
@@ -15,6 +18,7 @@ import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -66,17 +70,29 @@ public class ChannelAccountService {
      * 于是"删掉再加回来"必然 INSERT 撞索引 → 500。这里显式包含软删记录，命中就复活。</p>
      */
     public ChannelAccountEntity register(String userId, String channel, String externalId, String displayName) {
+        if (userId == null || userId.isBlank()) {
+            // 白名单行没有归属就不知道该把消息交给谁：宁可拒登，也不写一条半成品
+            throw new BizException(ErrorCode.BAD_REQUEST, "绑定必须指定归属账号");
+        }
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
-        List<String> ids = jdbc.queryForList(
-                "SELECT id FROM channel_account WHERE channel = ? AND external_id = ? LIMIT 1",
-                String.class, channel, externalId);
-        if (!ids.isEmpty()) {
-            String id = ids.get(0);
-            jdbc.update("UPDATE channel_account SET del_status = 0, del_by = NULL, enabled = 1, "
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT id, user_id FROM channel_account WHERE channel = ? AND external_id = ? LIMIT 1",
+                channel, externalId);
+        if (!rows.isEmpty()) {
+            String id = String.valueOf(rows.get(0).get("id"));
+            Object rawOwner = rows.get(0).get("user_id");
+            String owner = rawOwner == null ? "" : String.valueOf(rawOwner);
+            if (!owner.isBlank() && !owner.equals(userId) && ownerExists(owner)) {
+                // 一个 peer 只能属于一个账号：否则"这条消息进谁的会话、用谁的知识库"没有唯一答案。
+                // 不解绑就不能换绑——避免 A 把自己的微信号绑到 B 名下（或反之）造成串号。
+                throw new BizException(ErrorCode.FORBIDDEN, "该渠道账号已绑定到其他用户，请先解绑");
+            }
+            jdbc.update("UPDATE channel_account SET user_id = ?, del_status = 0, del_by = NULL, enabled = 1, "
                             + "display_name = COALESCE(?, display_name), updated_at = ? WHERE id = ?",
-                    displayName, Timestamp.valueOf(now), id);
+                    userId, displayName, Timestamp.valueOf(now), id);
             ChannelAccountEntity row = mapper.selectById(id);
-            log.info("白名单已登记（复活已有记录）：channel={} externalId={}", channel, mask(externalId));
+            log.info("白名单已登记（复活已有记录）：channel={} externalId={} owner={}",
+                    channel, mask(externalId), userId);
             return row;
         }
         ChannelAccountEntity entity = new ChannelAccountEntity();
@@ -89,30 +105,53 @@ public class ChannelAccountService {
         entity.setCreatedAt(now);
         entity.setUpdatedAt(now);
         mapper.insert(entity);
-        log.info("白名单已登记：channel={} externalId={}", channel, mask(externalId));
+        log.info("白名单已登记：channel={} externalId={} owner={}", channel, mask(externalId), userId);
         return entity;
+    }
+
+    /**
+     * 归属是不是一个**真实存在**的账号。
+     *
+     * <p>为什么需要：M4 的单用户阶段白名单行的 {@code user_id} 存的是用户名
+     * （如 {@code admin}），那个账号在 {@code sys_user} 里可能从未存在过。
+     * 如果只看"非空且不等于我"就拒绝，这些历史 peer 会被永久锁死——谁也绑不上、
+     * 谁也不敢删（软删行还在，唯一索引会继续挡）。
+     * 规则因此定成：绑到真账号的不许抢；绑到悬空 id 的可以被当前账号接管。</p>
+     */
+    private boolean ownerExists(String ownerId) {
+        return !jdbc.queryForList("SELECT id FROM sys_user WHERE id = ? AND del_status = 0 LIMIT 1",
+                String.class, ownerId).isEmpty();
+    }
+
+    /**
+     * 按 id 取并校验归属。
+     *
+     * <p>列表已经按登录用户过滤，但 id 是请求参数、可被枚举；没有这一步，
+     * 普通用户仍能改别人的 PIN / 权限档位 / 解绑别人的微信——"列表看不见"不是隔离。</p>
+     */
+    public ChannelAccountEntity requireOwned(String id, String userId) {
+        ChannelAccountEntity row = mapper.selectById(id);
+        if (row == null) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "白名单记录不存在");
+        }
+        OwnershipGuard.check(userId, row.getUserId(), "渠道白名单");
+        return row;
     }
 
     /** 软删白名单（解除某个人对这台电脑的指挥权）。 */
     public void remove(String id, String userId) {
-        ChannelAccountEntity row = mapper.selectById(id);
-        if (row == null) {
-            throw new IllegalArgumentException("白名单记录不存在");
-        }
+        ChannelAccountEntity row = requireOwned(id, userId);
         jdbc.update("UPDATE channel_account SET del_status = 1, del_by = ?, enabled = 0, "
                 + "updated_at = ? WHERE id = ?", userId, Timestamp.valueOf(LocalDateTime.now(ZoneOffset.UTC)), id);
         log.info("白名单已软删：channel={} externalId={}", row.getChannel(), mask(row.getExternalId()));
     }
 
-    /** 设置/重置审批 PIN（6 位数字）。 */
-    public void setPin(String id, String pin) {
+    /** 设置/重置审批 PIN（6 位数字）。userId 为空表示内部通道（已有内部令牌把关）。 */
+    public void setPin(String id, String pin, String userId) {
         if (pin == null || !pin.matches("\\d{6}")) {
-            throw new IllegalArgumentException("PIN 必须是 6 位数字");
+            throw new BizException(ErrorCode.BAD_REQUEST, "PIN 必须是 6 位数字");
         }
-        ChannelAccountEntity row = mapper.selectById(id);
-        if (row == null) {
-            throw new IllegalArgumentException("白名单记录不存在");
-        }
+        ChannelAccountEntity row = requireOwned(id, userId);
         row.setPinHash(ENCODER.encode(pin));
         row.setUpdatedAt(LocalDateTime.now(ZoneOffset.UTC));
         mapper.updateById(row);
@@ -146,11 +185,8 @@ public class ChannelAccountService {
     }
 
     /** 改通道的审批策略。DENY 级工具不受影响（它们不走审批，直接硬拒）。 */
-    public ChannelAccountEntity setPermissionMode(String id, String mode) {
-        ChannelAccountEntity row = mapper.selectById(id);
-        if (row == null) {
-            throw new IllegalArgumentException("白名单记录不存在");
-        }
+    public ChannelAccountEntity setPermissionMode(String id, String mode, String userId) {
+        ChannelAccountEntity row = requireOwned(id, userId);
         String normalized = normalizeMode(mode);
         row.setPermissionMode(normalized);
         row.setUpdatedAt(LocalDateTime.now(ZoneOffset.UTC));

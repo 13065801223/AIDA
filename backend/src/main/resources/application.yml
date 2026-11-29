@@ -143,6 +143,9 @@ aida:
     master-key: ${AIDA_MASTER_KEY:}
     master-key-file: ${AIDA_MASTER_KEY_FILE:}
   auth:
+    # 身份模式：config=单用户（桌面版默认，账号来自下面的 single-user）
+    #           db=B5 多用户（server 版：sys_user + 角色权限，接口按权限点收敛）
+    mode: ${AIDA_AUTH_MODE:config}
     single-user:
       username: ${AIDA_ADMIN_USERNAME}
       password-hash: ${AIDA_ADMIN_PASSWORD_HASH}

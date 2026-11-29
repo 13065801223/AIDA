@@ -4,6 +4,7 @@ import com.aida.chat.service.ConversationService;
 import com.aida.chat.store.ChatSessionEntity;
 import com.aida.common.BizException;
 import com.aida.common.ErrorCode;
+import com.aida.common.OwnershipGuard;
 import com.aida.common.Ulid;
 import com.aida.common.softdelete.SoftDeleteService;
 import com.aida.common.softdelete.SoftDeleteTable;
@@ -77,9 +78,10 @@ public class ScheduleService {
 
     public ScheduledTaskEntity require(String id, String userId) {
         ScheduledTaskEntity entity = mapper.selectById(id);
-        if (entity == null || (userId != null && !userId.isBlank() && !userId.equals(entity.getUserId()))) {
+        if (entity == null) {
             throw new BizException(ErrorCode.SCHEDULE_NOT_FOUND);
         }
+        OwnershipGuard.check(userId, entity.getUserId(), "定时任务");
         return entity;
     }
 

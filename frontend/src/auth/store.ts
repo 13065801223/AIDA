@@ -26,6 +26,10 @@ export const useAuthStore = defineStore('auth', {
   getters: {
     loggedIn: (state): boolean => !!getToken() && !!state.user,
     displayName: (state): string => state.user?.displayName || state.user?.username || '未登录',
+    userId: (state): string => state.user?.userId || '',
+    /** 只有 server 多用户模式才显示"账号"入口（桌面版单用户没有登录入口可用） */
+    multiUser: (state): boolean => state.user?.multiUser === true,
+    isAdmin: (state): boolean => state.user?.role === 'ADMIN',
   },
 
   actions: {

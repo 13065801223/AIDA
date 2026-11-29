@@ -2,6 +2,7 @@ package com.aida.knowledge.service;
 
 import com.aida.common.BizException;
 import com.aida.common.ErrorCode;
+import com.aida.common.OwnershipGuard;
 import com.aida.common.Ulid;
 import com.aida.common.softdelete.SoftDeleteService;
 import com.aida.common.softdelete.SoftDeleteTable;
@@ -190,9 +191,7 @@ public class IngestService {
         if (row == null) {
             throw new BizException(ErrorCode.KB_CHUNK_NOT_FOUND);
         }
-        if (userId != null && !userId.isBlank() && !userId.equals(row.getUserId())) {
-            throw new BizException(ErrorCode.KB_CHUNK_NOT_FOUND);
-        }
+        OwnershipGuard.check(userId, row.getUserId(), "知识库片段");
         return row;
     }
 
@@ -208,9 +207,7 @@ public class IngestService {
 
     public KbDocumentEntity require(String docId, String userId) {
         KbDocumentEntity doc = require(docId);
-        if (userId != null && !userId.isBlank() && !userId.equals(doc.getUserId())) {
-            throw new BizException(ErrorCode.KB_DOCUMENT_NOT_FOUND);
-        }
+        OwnershipGuard.check(userId, doc.getUserId(), "知识库文档");
         return doc;
     }
 

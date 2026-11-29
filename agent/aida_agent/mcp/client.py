@@ -24,6 +24,7 @@ import subprocess
 from collections import deque
 from typing import Any
 
+from .. import sandbox
 from .config import (McpServerConfig, TRANSPORT_HTTP, TRANSPORT_SSE)
 from .errors import McpError
 
@@ -48,6 +49,8 @@ class McpClient:
         self._stderr_task: asyncio.Task | None = None
         self._stderr_tail: deque[str] = deque(maxlen=_STDERR_TAIL)
         self._write_lock = asyncio.Lock()
+        # 沙箱作业：MCP 进程一旦挂进去，父进程退出时会被一起收掉（KILL_ON_JOB_CLOSE）
+        self._job: sandbox.JobAttachment | None = None
 
     # ------------------------------------------------------------------ 生命周期
 
@@ -83,6 +86,10 @@ class McpClient:
         except (OSError, NotImplementedError) as exc:
             raise McpError(f"无法启动 {self.cfg.name}：{exc}") from exc
 
+        # 挂进作业：内存上限 + 进程数上限 + 父进程退出即清理。
+        # 附加失败（非 Windows / 权限不足）只是少一层保护，不影响启动。
+        self._job = sandbox.attach(self.process.pid, "mcp")
+
         self._stdout = self.process.stdout
         self._stderr = self.process.stderr
         self._reader_task = asyncio.create_task(self._read_loop(), name=f"mcp-read-{self.cfg.name}")
@@ -110,10 +117,19 @@ class McpClient:
         self._stderr_task = None
         self._fail_pending("MCP 连接已关闭")
         process = self.process
+        job = self._job
+        self._job = None
         self.process = None
         self._stdout = None
         self._stderr = None
         if process is None:
+            if job is not None:
+                job.close()
+            return
+        if process.returncode is not None:
+            # 已经自己退了：作业句柄仍要关，否则 KILL_ON_JOB_CLOSE 没机会释放
+            if job is not None:
+                job.close()
             return
         if process.returncode is None:
             try:
@@ -124,11 +140,14 @@ class McpClient:
                 await asyncio.wait_for(process.wait(), timeout=5)
             except (asyncio.TimeoutError, ProcessLookupError):
                 # 挂死的 server 只能杀树：Windows 上 npx 会带一个 node 子进程
-                _kill_tree(process)
+                _kill_tree(process, job)
+                job = None
                 try:
                     await asyncio.wait_for(process.wait(), timeout=5)
                 except asyncio.TimeoutError:
                     logger.warning("MCP server 无法结束：%s pid=%s", self.cfg.name, process.pid)
+        if job is not None:
+            job.close()
 
     # ------------------------------------------------------------------ 协议
 
@@ -303,8 +322,15 @@ def _resolve_argv(cfg: McpServerConfig) -> list[str]:
     return [resolved, *args]
 
 
-def _kill_tree(process: asyncio.subprocess.Process) -> None:
-    """Windows 上 npx 会派生 node 子进程，只杀父进程会留下孤儿。"""
+def _kill_tree(process: asyncio.subprocess.Process, job: "sandbox.JobAttachment | None" = None) -> None:
+    """Windows 上 npx 会派生 node 子进程，只杀父进程会留下孤儿。
+
+    有作业时用 TerminateJobObject（一次收掉整棵树）；没有则退回 taskkill /T。
+    """
+    if job is not None:
+        job.terminate()
+        job.close()
+        return
     if process.returncode is not None:
         return
     if os.name == "nt":

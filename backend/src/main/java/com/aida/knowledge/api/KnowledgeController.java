@@ -1,12 +1,14 @@
 package com.aida.knowledge.api;
 
 import com.aida.common.Result;
+import com.aida.rbac.PermissionCode;
 import com.aida.knowledge.api.dto.DocumentDtos;
 import com.aida.knowledge.service.KnowledgeService;
 import com.aida.knowledge.service.MemoryService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.security.core.Authentication;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -28,6 +30,7 @@ import java.util.Map;
 @Tag(name = "知识库")
 @RestController
 @RequestMapping("/api/v1/knowledge")
+@PreAuthorize("hasAuthority('" + PermissionCode.KNOWLEDGE_READ + "')")
 public class KnowledgeController {
 
     private final KnowledgeService knowledge;
@@ -68,6 +71,8 @@ public class KnowledgeController {
 
     @Operation(summary = "删除文档（软删 + 清向量）")
     @DeleteMapping("/documents/{docId}")
+
+    @PreAuthorize("hasAuthority('" + PermissionCode.KNOWLEDGE_WRITE + "')")
     public Result<Map<String, Object>> delete(@PathVariable String docId, Authentication authentication) {
         String user = user(authentication);
         knowledge.delete(docId, user);

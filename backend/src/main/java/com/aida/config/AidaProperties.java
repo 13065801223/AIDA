@@ -110,6 +110,12 @@ public class AidaProperties {
 
     @Data
     public static class Auth {
+        /**
+         * 身份模式：{@code config}（桌面版默认，账号来自配置，单用户）
+         * / {@code db}（server，多账号 + 角色权限）。
+         */
+        private String mode = "config";
+
         private SingleUser singleUser = new SingleUser();
 
         @Data

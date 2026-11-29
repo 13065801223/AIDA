@@ -22,6 +22,15 @@ export const router = createRouter({
     { path: '/permissions', name: 'permissions', component: () => import('@/views/PermissionView.vue') },
     { path: '/mcp', name: 'mcp', component: () => import('@/views/McpView.vue') },
     { path: '/skills', name: 'skills', component: () => import('@/views/SkillView.vue') },
+    // M5-P3：记忆与上下文（记忆 / 压缩记录 / 任务卡）
+    { path: '/memory', name: 'memory', component: () => import('@/views/MemoryView.vue') },
+    // M5-P3：账号与权限（仅 server 多用户的 ADMIN；普通用户没有 user:read，接口会 403）
+    {
+      path: '/users',
+      name: 'users',
+      component: () => import('@/views/UserView.vue'),
+      meta: { adminOnly: true },
+    },
     { path: '/settings', name: 'settings', component: () => import('@/views/SettingsView.vue') },
     // M0 的回显页保留：链路自检时还能用，不删已验收的能力
     { path: '/echo', name: 'echo', component: () => import('@/views/EchoView.vue') },
@@ -35,5 +44,19 @@ router.beforeEach((to) => {
   if (!hasToken()) {
     return { name: 'login', query: { redirect: to.fullPath } }
   }
+  if (to.meta.adminOnly && readRole() !== 'ADMIN') {
+    // 菜单已经藏了，这里挡的是"手打 URL"：普通用户没有 user:read，进去也只会看到一串 403
+    return { name: 'chat' }
+  }
   return true
 })
+
+/** 从本地缓存的登录信息读角色：守卫里不引 store，避免 pinia 初始化顺序的耦合。 */
+function readRole(): string {
+  try {
+    const raw = localStorage.getItem('aida.user')
+    return raw ? String(JSON.parse(raw).role || '') : ''
+  } catch {
+    return ''
+  }
+}

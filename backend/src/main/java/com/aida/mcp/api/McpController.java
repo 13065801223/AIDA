@@ -3,6 +3,7 @@ package com.aida.mcp.api;
 import com.aida.common.BizException;
 import com.aida.common.ErrorCode;
 import com.aida.common.Result;
+import com.aida.rbac.PermissionCode;
 import com.aida.mcp.domain.McpTemplate;
 import com.aida.mcp.domain.McpTransport;
 import com.aida.mcp.service.McpServerService;
@@ -38,6 +39,7 @@ import java.util.Map;
 @Tag(name = "MCP 服务")
 @RestController
 @RequestMapping("/api/v1/mcp")
+@PreAuthorize("hasAuthority('" + PermissionCode.MCP_READ + "')")
 public class McpController {
 
     private final McpServerService service;
@@ -66,7 +68,7 @@ public class McpController {
 
     @Operation(summary = "新增 MCP 服务")
     @PostMapping("/servers")
-    @PreAuthorize("hasAnyRole('ADMIN')")
+    @PreAuthorize("hasAuthority('" + PermissionCode.MCP_WRITE + "')")
     public Result<Map<String, Object>> create(@Valid @RequestBody McpRequest request,
                                               Authentication authentication) {
         McpServerEntity entity = service.create(user(authentication), request.toDraft());
@@ -75,7 +77,7 @@ public class McpController {
 
     @Operation(summary = "修改 MCP 服务（apiKey 不传=保持原值，传空=清空）")
     @PutMapping("/servers/{id}")
-    @PreAuthorize("hasAnyRole('ADMIN')")
+    @PreAuthorize("hasAuthority('" + PermissionCode.MCP_WRITE + "')")
     public Result<Map<String, Object>> update(@PathVariable String id,
                                               @Valid @RequestBody McpRequest request,
                                               Authentication authentication) {
@@ -85,7 +87,7 @@ public class McpController {
 
     @Operation(summary = "启用/停用")
     @PutMapping("/servers/{id}/enabled")
-    @PreAuthorize("hasAnyRole('ADMIN')")
+    @PreAuthorize("hasAuthority('" + PermissionCode.MCP_WRITE + "')")
     public Result<Map<String, Object>> setEnabled(@PathVariable String id,
                                                   @RequestBody EnabledRequest request,
                                                   Authentication authentication) {
@@ -95,7 +97,7 @@ public class McpController {
 
     @Operation(summary = "设置免确认白名单（下一次判定立即生效）")
     @PutMapping("/servers/{id}/allow-tools")
-    @PreAuthorize("hasAnyRole('ADMIN')")
+    @PreAuthorize("hasAuthority('" + PermissionCode.MCP_WRITE + "')")
     public Result<Map<String, Object>> setAllowTools(@PathVariable String id,
                                                      @RequestBody AllowToolsRequest request,
                                                      Authentication authentication) {
@@ -105,14 +107,14 @@ public class McpController {
 
     @Operation(summary = "测试连接（拉起一次临时客户端，返回工具清单）")
     @PostMapping("/servers/{id}/probe")
-    @PreAuthorize("hasAnyRole('ADMIN')")
+    @PreAuthorize("hasAuthority('" + PermissionCode.MCP_WRITE + "')")
     public Result<Map<String, Object>> probe(@PathVariable String id, Authentication authentication) {
         return Result.ok(service.probe(user(authentication), id));
     }
 
     @Operation(summary = "删除 MCP 服务（软删）")
     @DeleteMapping("/servers/{id}")
-    @PreAuthorize("hasAnyRole('ADMIN')")
+    @PreAuthorize("hasAuthority('" + PermissionCode.MCP_WRITE + "')")
     public Result<Void> delete(@PathVariable String id, Authentication authentication) {
         String userId = user(authentication);
         service.remove(userId, id, userId);

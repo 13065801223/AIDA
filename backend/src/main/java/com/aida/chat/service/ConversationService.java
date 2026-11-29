@@ -6,10 +6,12 @@ import com.aida.chat.store.ChatSessionEntity;
 import com.aida.chat.store.ChatSessionMapper;
 import com.aida.common.BizException;
 import com.aida.common.ErrorCode;
+import com.aida.common.OwnershipGuard;
 import com.aida.common.Ulid;
 import com.aida.common.softdelete.SoftDeleteService;
 import com.aida.common.softdelete.SoftDeleteTable;
 import com.aida.permission.domain.PermissionMode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -42,12 +44,14 @@ public class ConversationService {
     private final ChatSessionMapper sessionMapper;
     private final ChatMessageMapper messageMapper;
     private final SoftDeleteService softDeleteService;
+    private final ObjectMapper objectMapper;
 
     public ConversationService(ChatSessionMapper sessionMapper, ChatMessageMapper messageMapper,
-                               SoftDeleteService softDeleteService) {
+                               SoftDeleteService softDeleteService, ObjectMapper objectMapper) {
         this.sessionMapper = sessionMapper;
         this.messageMapper = messageMapper;
         this.softDeleteService = softDeleteService;
+        this.objectMapper = objectMapper;
     }
 
     // ------------------------------------------------------------------ 会话
@@ -81,10 +85,9 @@ public class ConversationService {
         if (entity == null) {
             throw new BizException(ErrorCode.SESSION_NOT_FOUND);
         }
-        // 单用户阶段 userId 相同；多用户时这里就是隔离边界
-        if (userId != null && !userId.isBlank() && !userId.equals(entity.getUserId())) {
-            throw new BizException(ErrorCode.SESSION_NOT_FOUND);
-        }
+        // 多用户阶段这里就是隔离边界：存在但不是你的 → 403（不是 404，
+        // 因为"没这个会话"和"不是你的会话"对排障是两件事）
+        OwnershipGuard.check(userId, entity.getUserId(), "会话");
         return entity;
     }
 
@@ -140,6 +143,45 @@ public class ConversationService {
         sessionMapper.updateById(entity);
         log.info("会话权限档位已更新：session={} mode={}", sessionId, entity.getPermissionMode());
         return entity;
+    }
+
+    // ------------------------------------------------------------------ 任务卡（M5-P3）
+
+    /**
+     * 任务卡：本轮的总目标 + 已确认约束。
+     *
+     * <p>由 agent 在 prepare 阶段抽出、通过 {@code task.card} 事件回传，这里只存不解。
+     * 它存在的意义是"压缩之后约束还在"：模型总结会把历史换掉，但任务卡会被
+     * 原样拼回压缩后的上下文里（见 agent/compaction.py）。</p>
+     */
+    public void updateTaskCard(String sessionId, Object taskCard) {
+        if (sessionId == null || sessionId.isBlank() || taskCard == null) {
+            return;
+        }
+        String taskCardJson;
+        try {
+            taskCardJson = objectMapper.writeValueAsString(taskCard);
+        } catch (Exception ex) {
+            log.warn("任务卡序列化失败，忽略本次更新：session={} err={}", sessionId, ex.toString());
+            return;
+        }
+        if (taskCardJson.isBlank() || "null".equals(taskCardJson)) {
+            return;
+        }
+        ChatSessionEntity entity = sessionMapper.selectById(sessionId);
+        if (entity == null) {
+            return;
+        }
+        ChatSessionEntity update = new ChatSessionEntity();
+        update.setId(sessionId);
+        update.setTaskCard(taskCardJson.length() > 4000 ? taskCardJson.substring(0, 4000) : taskCardJson);
+        update.setTaskCardAt(now());
+        sessionMapper.updateById(update);
+    }
+
+    /** 读任务卡（记忆页展示用）；会话不存在或不是自己的走统一的 403/404。 */
+    public ChatSessionEntity taskCardOf(String sessionId, String userId) {
+        return requireSession(sessionId, userId);
     }
 
     // ------------------------------------------------------------------ 消息

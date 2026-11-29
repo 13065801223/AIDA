@@ -1,6 +1,7 @@
 package com.aida.model.api;
 
 import com.aida.common.Result;
+import com.aida.rbac.PermissionCode;
 import com.aida.model.api.dto.ModelRequest;
 import com.aida.model.api.dto.ModelView;
 import com.aida.model.service.ModelProviderService;
@@ -29,6 +30,7 @@ import java.util.List;
 @Tag(name = "模型配置")
 @RestController
 @RequestMapping("/api/v1/models")
+@PreAuthorize("hasAuthority('" + PermissionCode.MODEL_READ + "')")
 public class ModelController {
 
     private final ModelProviderService service;
@@ -47,14 +49,14 @@ public class ModelController {
 
     @Operation(summary = "新建模型配置")
     @PostMapping
-    @PreAuthorize("hasAnyRole('ADMIN')")
+    @PreAuthorize("hasAuthority('" + PermissionCode.MODEL_WRITE + "')")
     public Result<ModelView> create(@Valid @RequestBody ModelRequest request) {
         return Result.ok(service.toView(service.create(request)));
     }
 
     @Operation(summary = "更新模型配置（apiKey 为空表示不修改）")
     @PutMapping("/{id}")
-    @PreAuthorize("hasAnyRole('ADMIN')")
+    @PreAuthorize("hasAuthority('" + PermissionCode.MODEL_WRITE + "')")
     public Result<ModelView> update(@PathVariable String id, @Valid @RequestBody ModelRequest request) {
         return Result.ok(service.toView(service.update(id, request)));
     }
@@ -70,7 +72,7 @@ public class ModelController {
      */
     @Operation(summary = "切换当前对话模型")
     @PostMapping("/{id}/activate")
-    @PreAuthorize("hasAnyRole('ADMIN')")
+    @PreAuthorize("hasAuthority('" + PermissionCode.MODEL_WRITE + "')")
     public Result<ModelProviderService.ActiveModel> activate(@PathVariable String id) {
         service.activate(id);
         ModelProviderService.ActiveModel active = service.activeModel();
@@ -89,7 +91,7 @@ public class ModelController {
      */
     @Operation(summary = "删除模型配置（软删）")
     @DeleteMapping("/{id}")
-    @PreAuthorize("hasAnyRole('ADMIN')")
+    @PreAuthorize("hasAuthority('" + PermissionCode.MODEL_WRITE + "')")
     public Result<Void> delete(@PathVariable String id, Authentication authentication) {
         service.delete(id, authentication == null ? null : authentication.getName());
         return Result.ok(null);
@@ -124,7 +126,7 @@ public class ModelController {
      */
     @Operation(summary = "探测模型图片能力")
     @PostMapping("/{id}/probe")
-    @PreAuthorize("hasAnyRole('ADMIN')")
+    @PreAuthorize("hasAuthority('" + PermissionCode.MODEL_WRITE + "')")
     public Result<VisionProbeService.Result> probe(@PathVariable String id) {
         return Result.ok(visionProbe.probeAndSave(id));
     }
@@ -137,7 +139,7 @@ public class ModelController {
      */
     @Operation(summary = "记录模型能力（vision 三态）")
     @PostMapping("/{id}/capability")
-    @PreAuthorize("hasAnyRole('ADMIN')")
+    @PreAuthorize("hasAuthority('" + PermissionCode.MODEL_WRITE + "')")
     public Result<ModelView> capability(@PathVariable String id, @RequestBody CapabilityRequest request) {
         return Result.ok(service.toView(service.updateCapability(id, request == null ? null : request.vision())));
     }

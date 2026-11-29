@@ -1,6 +1,7 @@
 package com.aida.permission.api;
 
 import com.aida.common.Result;
+import com.aida.rbac.PermissionCode;
 import com.aida.common.Ulid;
 import com.aida.common.softdelete.SoftDeleteService;
 import com.aida.common.softdelete.SoftDeleteTable;
@@ -43,6 +44,7 @@ import java.util.Map;
 @Tag(name = "权限策略")
 @RestController
 @RequestMapping("/api/v1")
+@PreAuthorize("hasAuthority('" + PermissionCode.PERMISSION_READ + "')")
 public class PermissionController {
 
     private static final Logger log = LoggerFactory.getLogger(PermissionController.class);
@@ -70,7 +72,7 @@ public class PermissionController {
 
     @Operation(summary = "更新策略规则（只允许改级别/优先级/启用状态）")
     @PutMapping("/permissions/rules/{id}")
-    @PreAuthorize("hasAnyRole('ADMIN')")
+    @PreAuthorize("hasAuthority('" + PermissionCode.PERMISSION_WRITE + "')")
     public Result<RuleView> update(@PathVariable String id, @Valid @RequestBody RuleUpdateRequest request) {
         PermRuleEntity entity = permRuleMapper.selectById(id);
         if (entity == null) {
@@ -98,7 +100,7 @@ public class PermissionController {
 
     @Operation(summary = "新增策略规则")
     @PostMapping("/permissions/rules")
-    @PreAuthorize("hasAnyRole('ADMIN')")
+    @PreAuthorize("hasAuthority('" + PermissionCode.PERMISSION_WRITE + "')")
     public Result<RuleView> create(@Valid @RequestBody RuleCreateRequest request) {
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
         PermRuleEntity entity = new PermRuleEntity();
@@ -120,7 +122,7 @@ public class PermissionController {
 
     @Operation(summary = "删除策略规则（软删）")
     @DeleteMapping("/permissions/rules/{id}")
-    @PreAuthorize("hasAnyRole('ADMIN')")
+    @PreAuthorize("hasAuthority('" + PermissionCode.PERMISSION_WRITE + "')")
     public Result<Void> delete(@PathVariable String id, Authentication authentication) {
         softDeleteService.markDeleted(SoftDeleteTable.PERM_RULE, id,
                 authentication == null ? "SYSTEM" : authentication.getName());
@@ -139,7 +141,7 @@ public class PermissionController {
      */
     @Operation(summary = "批量调整规则优先级（拖拽排序）")
     @PutMapping("/permissions/rules/order")
-    @PreAuthorize("hasAnyRole('ADMIN')")
+    @PreAuthorize("hasAuthority('" + PermissionCode.PERMISSION_WRITE + "')")
     public Result<List<RuleView>> reorder(@Valid @RequestBody RuleOrderRequest request) {
         List<String> ids = request.ids() == null ? List.of() : request.ids();
         if (ids.isEmpty()) {

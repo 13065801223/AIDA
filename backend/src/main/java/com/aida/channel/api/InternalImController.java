@@ -139,16 +139,16 @@ public class InternalImController {
     @Operation(summary = "登记白名单（内部 bootstrap，单用户取第一个 ACTIVE 用户）")
     @PostMapping("/bootstrap")
     public Result<BootstrapView> bootstrap(@Valid @RequestBody BootstrapRequest request) {
-        String userId = request.userId();
+        String userId = resolveOwner(request.userId());
         if (userId == null || userId.isBlank()) {
-            // 单用户阶段账号来自配置（sys_user 还没落库）：用配置里的用户名，
-            // 这样远程会话和 Web 端登录看到的是同一个 user_id
-            userId = props.getAuth().getSingleUser().getUsername();
+            // 配置里给的是用户名（单用户/桌面形态），多用户模式下要换成 ULID：
+            // 否则白名单挂在一个"不存在的账号"上，通道页看不到、IM 起的会话也没人看得见
+            userId = resolveOwner(props.getAuth().getSingleUser().getUsername());
         }
         if (userId == null || userId.isBlank()) {
             userId = jdbc.queryForList("SELECT user_id FROM chat_session WHERE user_id IS NOT NULL "
-                    + "AND del_status = 0 ORDER BY created_at DESC LIMIT 1", String.class).stream()
-                    .findFirst().orElse(null);
+                            + "AND del_status = 0 ORDER BY created_at DESC LIMIT 1", String.class).stream()
+                    .findFirst().map(this::resolveOwner).orElse(null);
         }
         if (userId == null || userId.isBlank()) {
             userId = jdbc.queryForList("SELECT id FROM sys_user WHERE status = 'ACTIVE' "
@@ -164,6 +164,25 @@ public class InternalImController {
                 account.getExternalId()));
     }
 
+    /**
+     * 把"可能是用户名"的值解析成 {@code sys_user.id}。
+     *
+     * <p>顺序：已是有效 id → 原样返回；是用户名 → 换成 id；
+     * 两者都不是（桌面版还没建库账号）→ 原样返回，保持单用户一致性。</p>
+     */
+    private String resolveOwner(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return raw;
+        }
+        if (!jdbc.queryForList("SELECT id FROM sys_user WHERE id = ? AND del_status = 0 LIMIT 1",
+                String.class, raw).isEmpty()) {
+            return raw;
+        }
+        java.util.List<String> byName = jdbc.queryForList(
+                "SELECT id FROM sys_user WHERE username = ? AND del_status = 0 LIMIT 1", String.class, raw);
+        return byName.isEmpty() ? raw : byName.get(0);
+    }
+
     public record BootstrapRequest(@NotBlank String channel, @NotBlank String externalId,
                                    String displayName, String userId) {
     }
@@ -175,7 +194,7 @@ public class InternalImController {
     @Operation(summary = "设置审批 PIN（内部口）")
     @PutMapping("/accounts/{id}/pin")
     public Result<Void> setPin(@PathVariable String id, @Valid @RequestBody PinRequest request) {
-        accounts.setPin(id, request.pin());
+        accounts.setPin(id, request.pin(), null);
         return Result.ok(null);
     }
 

@@ -45,6 +45,12 @@ public class AgentMemoryEntity {
     @TableField("last_hit_at")
     private LocalDateTime lastHitAt;
 
+    /** M5-P3：固定后不参与淘汰（淘汰在 agent 侧跑，这里由 agent 反查）。 */
+    private Boolean pinned;
+
+    @TableField("pinned_at")
+    private LocalDateTime pinnedAt;
+
     @TableField("created_at")
     private LocalDateTime createdAt;
 

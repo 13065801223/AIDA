@@ -5,7 +5,10 @@ import com.aida.channel.service.ChannelAccountService;
 import com.aida.channel.service.ChannelMessageService;
 import com.aida.channel.store.ChannelAccountEntity;
 import com.aida.channel.store.ChannelMessageEntity;
+import com.aida.common.BizException;
+import com.aida.common.ErrorCode;
 import com.aida.common.Result;
+import com.aida.rbac.PermissionCode;
 import com.aida.config.AidaProperties;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -13,6 +16,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -40,6 +44,7 @@ import java.util.List;
 @Tag(name = "渠道")
 @RestController
 @RequestMapping("/api/v1/channels")
+@PreAuthorize("hasAuthority('" + PermissionCode.CHANNEL_READ + "')")
 public class ChannelAdminController {
 
     private static final Logger log = LoggerFactory.getLogger(ChannelAdminController.class);
@@ -71,25 +76,30 @@ public class ChannelAdminController {
     @Operation(summary = "最近消息")
     @GetMapping("/messages")
     public Result<List<MessageView>> messages(@RequestParam(required = false) String channel,
-                                              @RequestParam(defaultValue = "50") int limit) {
-        List<MessageView> list = messages.recent(channel, limit).stream().map(this::toView).toList();
+                                              @RequestParam(defaultValue = "50") int limit,
+                                              Authentication authentication) {
+        List<MessageView> list = messages.recent(channel, limit, userId(authentication))
+                .stream().map(this::toView).toList();
         return Result.ok(list);
     }
 
-    @Operation(summary = "白名单列表")
+    @Operation(summary = "白名单列表（只看自己的）")
     @GetMapping("/accounts")
     public Result<List<AccountView>> accounts(Authentication authentication) {
-        // 单用户阶段白名单是"这台电脑"级别的配置，不按登录用户过滤：
-        // 否则内部 bootstrap / E2E 用别的账号名建出来的记录会在页面上"消失"（真踩过）。
-        // M5 做 RBAC 时再改成按租户过滤。
-        return Result.ok(accounts.list(null).stream().map(this::toView).toList());
+        // 白名单行带 user_id：一个 peer 绑定到哪个账号，消息就进哪个账号的会话。
+        // 因此列表必须按登录用户过滤——否则每个用户都能看到别人的 wxid / QQ openid，
+        // 等于把"谁在这台机器上有指挥权"公开了。
+        return Result.ok(accounts.list(userId(authentication)).stream().map(this::toView).toList());
     }
 
     @Operation(summary = "登记白名单（只认自己的 wxid / QQ openid）")
     @PostMapping("/accounts")
     public Result<AccountView> register(@Valid @RequestBody RegisterRequest request,
                                         Authentication authentication) {
-        String user = authentication == null ? "" : authentication.getName();
+        String user = userId(authentication);
+        if (user.isBlank()) {
+            throw new BizException(ErrorCode.UNAUTHORIZED, "未登录不能绑定渠道账号");
+        }
         ChannelType type = ChannelType.parse(request.channel());
         return Result.ok(toView(accounts.register(user, type.name(), request.externalId(),
                 request.displayName())));
@@ -97,23 +107,25 @@ public class ChannelAdminController {
 
     @Operation(summary = "设置/重置审批 PIN（6 位数字，只写不读）")
     @PutMapping("/accounts/{id}/pin")
-    public Result<Void> setPin(@PathVariable String id, @Valid @RequestBody PinRequest request) {
-        accounts.setPin(id, request.pin());
+    public Result<Void> setPin(@PathVariable String id, @Valid @RequestBody PinRequest request,
+                               Authentication authentication) {
+        accounts.setPin(id, request.pin(), userId(authentication));
         return Result.ok(null);
     }
 
     @Operation(summary = "设置通道审批策略（STRICT=口令 / TRUSTED=自动批准 / READONLY=拒绝 CONFIRM）")
     @PutMapping("/accounts/{id}/permission")
     public Result<AccountView> setPermission(@PathVariable String id,
-                                             @Valid @RequestBody PermissionRequest request) {
-        ChannelAccountEntity row = accounts.setPermissionMode(id, request.mode());
+                                             @Valid @RequestBody PermissionRequest request,
+                                             Authentication authentication) {
+        ChannelAccountEntity row = accounts.setPermissionMode(id, request.mode(), userId(authentication));
         return Result.ok(toView(row));
     }
 
     @Operation(summary = "移除白名单（软删：解除这个人对这台电脑的指挥权）")
     @DeleteMapping("/accounts/{id}")
     public Result<Void> remove(@PathVariable String id, Authentication authentication) {
-        accounts.remove(id, authentication == null ? null : authentication.getName());
+        accounts.remove(id, userId(authentication));
         return Result.ok(null);
     }
 
@@ -139,6 +151,11 @@ public class ChannelAdminController {
             log.debug("OpenClaw 探测失败（可忽略）：{}", ex.toString());
             return "DOWN";
         }
+    }
+
+    /** 当前登录者（JWT subject = sys_user.id）。 */
+    private static String userId(Authentication authentication) {
+        return authentication == null ? "" : String.valueOf(authentication.getName());
     }
 
     private AccountView toView(ChannelAccountEntity entity) {

@@ -58,6 +58,30 @@ class BackendNotifier:
         except Exception as exc:  # noqa: BLE001
             logger.warning("记忆回传失败（忽略）：%s", exc)
 
+    async def pinned_memory_ids(self, user_id: str) -> set[str] | None:
+        """用户固定住的记忆 id；**返回 None 表示"问不到"**（通道不可用/请求失败）。
+
+        淘汰逻辑用 None 与空集做区分：空集 = 用户没 pin 任何东西，可以正常淘汰；
+        None = 不知道，此时应当跳过淘汰（宁可这轮不淘汰，也不能删掉用户钉住的记忆）。
+        """
+        if not self._enabled or not user_id:
+            return None
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                response = await client.get(f"{self._base_url}/internal/v1/memories/pinned",
+                                            params={"userId": user_id},
+                                            headers={INTERNAL_TOKEN_HEADER: self._token})
+            if response.status_code != 200:
+                logger.warning("查询 pin 记忆失败：HTTP %s", response.status_code)
+                return None
+            payload = response.json()
+            data = payload.get("data") if isinstance(payload, dict) else None
+            ids = (data or {}).get("ids") if isinstance(data, dict) else None
+            return set(str(item) for item in (ids or []))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("查询 pin 记忆失败（本轮不淘汰）：%s", exc)
+            return None
+
     async def memory_hit(self, memory_id: str) -> None:
         if not self._enabled or not memory_id:
             return

@@ -26,6 +26,8 @@ ERR_BINARY = "BINARY_FILE"
 ERR_EXEC_FAILED = "EXEC_FAILED"
 ERR_UNSUPPORTED = "UNSUPPORTED"
 ERR_INTERNAL = "INTERNAL"
+# 沙箱拒绝了这次执行（资源越限 / 沙箱不可用且 fail-closed）
+ERR_SANDBOX = "SANDBOX_BLOCKED"
 
 
 @dataclass(slots=True)

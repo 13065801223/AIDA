@@ -10,11 +10,13 @@ import com.aida.chat.store.ChatSessionEntity;
 import com.aida.common.BizException;
 import com.aida.common.ClientAbort;
 import com.aida.common.ErrorCode;
+import com.aida.common.OwnershipGuard;
 import com.aida.common.TraceIdHolder;
 import com.aida.common.Ulid;
 import com.aida.common.event.RunFinishedEvent;
 import com.aida.config.AidaProperties;
 import com.aida.internal.LocalEndpoint;
+import com.aida.knowledge.service.CompactionEventService;
 import com.aida.mcp.service.McpServerService;
 import com.aida.model.service.ModelProviderService;
 import com.aida.permission.service.ToolCallService;
@@ -83,6 +85,8 @@ public class RunService {
     /** M5：外部工具与技能都随 run 下发（密钥只在这次请求的内存里）。 */
     private final McpServerService mcpServers;
     private final SkillService skills;
+    /** M5-P3：压缩事件落库（记忆页的"压缩前/后"就靠它）。 */
+    private final CompactionEventService compactions;
 
     public RunService(AidaProperties props, AgentClient agentClient, RunChannelRegistry registry,
                       RunRepository repository, RunEventBus bus, RunEventWriter eventWriter,
@@ -92,6 +96,7 @@ public class RunService {
                       TodoService todos, BgTaskService bgTasks, ToolCallService toolCalls,
                       CancelSignal cancelSignal, ApplicationEventPublisher events,
                       McpServerService mcpServers, SkillService skills,
+                      CompactionEventService compactions,
                       @Qualifier("aidaRunExecutor") ExecutorService executor) {
         this.props = props;
         this.agentClient = agentClient;
@@ -111,6 +116,7 @@ public class RunService {
         this.events = events;
         this.mcpServers = mcpServers;
         this.skills = skills;
+        this.compactions = compactions;
         this.executor = executor;
     }
 
@@ -241,6 +247,19 @@ public class RunService {
                 locks.release(resume.sessionId());
             }
         }
+    }
+
+    // ------------------------------------------------------------------ 归属
+
+    /**
+     * run 归属校验（M5-P3）：跨用户看别人的 run / 轨迹 / 工具调用一律 403。
+     *
+     * <p>放在服务层而不是只放控制器：内部链路（IM、定时任务）走的是系统上下文
+     * （userId 为空），它们不该被这里挡住；而控制器是唯一有登录态的地方，
+     * 两者用同一段判定才不会有"某条入口漏了"。</p>
+     */
+    public void requireOwner(String runId, String userId) {
+        OwnershipGuard.check(userId, repository.findUserId(runId), "运行记录");
     }
 
     // ------------------------------------------------------------------ 取消
@@ -419,6 +438,16 @@ public class RunService {
             if (items instanceof List<?> list) {
                 todos.sync(sessionId, runId, (List<Map<String, Object>>) list);
             }
+        } else if ("compact".equals(type)) {
+            // 压缩证据：层数、丢了几条、压缩前后 token。前端实时看 run_event，
+            // 事后回看走 compaction_event（run_event 有 30 天保留期）
+            compactions.record(runId, sessionId, userId, data);
+            log.info("上下文已压缩：run={} layer={} {} -> {} 条，token {} -> {}",
+                    runId, data.get("layer"), data.get("beforeMessages"), data.get("afterMessages"),
+                    data.get("tokensBefore"), data.get("tokensAfter"));
+        } else if ("task.card".equals(type)) {
+            // 任务卡：压缩时要原样保留的约束，存在会话上供界面展示
+            conversations.updateTaskCard(sessionId, data.get("taskCard"));
         } else if ("bg.start".equals(type)) {
             bgTasks.onStart(runId, sessionId, null, data);
         } else if ("tool.output".equals(type)) {

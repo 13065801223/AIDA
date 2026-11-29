@@ -189,12 +189,18 @@ async def save(candidates: list[dict], user_id: str, session_id: str, run_id: st
     if saved and notifier is not None:
         await notifier.memories({"userId": user_id, "sessionId": session_id,
                                  "runId": run_id, "items": saved})
-    await consolidate(user_id, store, config)
+    await consolidate(user_id, store, config, notifier)
     return saved
 
 
-async def consolidate(user_id: str, store: VectorStore, config: MemoryConfig) -> int:
-    """超过上限时淘汰最久、最没被用过的记忆（向量侧删除；数据库行保留为历史）。"""
+async def consolidate(user_id: str, store: VectorStore, config: MemoryConfig,
+                      notifier: BackendNotifier | None = None) -> int:
+    """超过上限时淘汰最久、最没被用过的记忆（向量侧删除；数据库行保留为历史）。
+
+    M5-P3 起 pin 住的记忆不参与淘汰：pin 状态在数据库（用户点的），
+    这里每次淘汰前向 backend 问一次。**问不到就整轮不淘汰**——
+    "不确定哪些是用户钉住的"时删东西，是最坏的选择。
+    """
     collection = _collection(config)
     try:
         total = store.count(collection, user_id)
@@ -202,14 +208,24 @@ async def consolidate(user_id: str, store: VectorStore, config: MemoryConfig) ->
         return 0
     if total <= config.max_per_user:
         return 0
+
+    pinned: set[str] | None = set()
+    if notifier is not None:
+        pinned = await notifier.pinned_memory_ids(user_id)
+        if pinned is None:
+            logger.warning("无法获知 pin 记忆，跳过本轮淘汰：user=%s 总数=%s", user_id, total)
+            return 0
     try:
         hits = store.scroll(collection, user_id, min(total, config.max_per_user * 2))
     except Exception:  # noqa: BLE001
         return 0
-    hits.sort(key=lambda hit: str((hit.payload or {}).get("createdAt") or ""))
+    candidates = [hit for hit in hits
+                  if str((hit.payload or {}).get("memoryId") or "") not in pinned]
+    candidates.sort(key=lambda hit: str((hit.payload or {}).get("createdAt") or ""))
     excess = total - config.max_per_user
-    victims = [hit.id for hit in hits[:excess]]
+    victims = [hit.id for hit in candidates[:excess]]
     if victims:
         store.delete_ids(collection, victims)
-        logger.info("记忆淘汰：user=%s 删除 %d 条（上限 %d）", user_id, len(victims), config.max_per_user)
+        logger.info("记忆淘汰：user=%s 删除 %d 条（上限 %d，已排除 %d 条 pin）",
+                    user_id, len(victims), config.max_per_user, len(pinned))
     return len(victims)

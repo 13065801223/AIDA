@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import atexit
+import logging
 import os
 import subprocess
 import threading
@@ -25,9 +26,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .. import config
+from .. import config, sandbox
 from .encoding import decode_bytes
 from .paths import home_dir
+
+logger = logging.getLogger(__name__)
 
 RUNNING = "RUNNING"
 COMPLETED = "COMPLETED"
@@ -59,7 +62,9 @@ class BgTask:
     id: str
     command: str
     run_id: str
-    process: subprocess.Popen
+    # 沙箱开启时是 sandbox.SandboxedProcess，关闭时是 subprocess.Popen；
+    # 两者只需要 poll/wait/kill/pid 这几个方法（见 sandbox 模块的说明）
+    process: Any
     log_path: Path
     started_at: float
     status: str = RUNNING
@@ -81,6 +86,8 @@ class BgTask:
             "startedAt": datetime.fromtimestamp(self.started_at, timezone.utc).isoformat(),
             "durationMs": self.duration_ms(),
             "logPath": str(self.log_path),
+            # 被沙箱终止时说明原因（内存/CPU），否则为空
+            "sandboxReason": sandbox.kill_reason(self.process),
             # 只带最后一段：前端要的是"现在跑到哪一行"，不是整份日志
             "tail": _tail(self, 400),
         }
@@ -128,9 +135,34 @@ def running_count() -> int:
 
 
 def start(command: str, run_id: str = "") -> BgTask:
-    """启动一条命令并立即返回（输出写 ``data_dir/bg/{id}.log``）。"""
+    """启动一条命令并立即返回（输出写 ``data_dir/bg/{id}.log``）。
+
+    沙箱开启时由 :mod:`aida_agent.sandbox` 负责创建进程：先挂起、进作业、再恢复，
+    内存/CPU 由看门狗盯着。沙箱不可用时按 ``sandbox_fail_closed`` 决定拒绝还是裸跑。
+    """
     task_id = _next_id()
     log_path = _log_dir() / f"{task_id}.log"
+
+    if sandbox.enabled():
+        try:
+            process = sandbox.spawn(command, cwd=home_dir(), log_path=log_path, target="bash")
+        except sandbox.SandboxUnavailable as exc:
+            if sandbox.fail_closed():
+                raise
+            logger.warning("沙箱不可用，按 fail-closed=false 降级裸跑：%s", exc)
+            process = _plain_spawn(command, log_path)
+    else:
+        process = _plain_spawn(command, log_path)
+
+    task = BgTask(id=task_id, command=command, run_id=run_id, process=process,
+                  log_path=log_path, started_at=time.time())
+    with _lock:
+        _tasks[task_id] = task
+    _prune()
+    return task
+
+
+def _plain_spawn(command: str, log_path: Path) -> subprocess.Popen:
     handle = open(log_path, "ab", buffering=0)
     kwargs: dict[str, Any] = {}
     if os.name == "nt":
@@ -146,12 +178,8 @@ def start(command: str, run_id: str = "") -> BgTask:
     except OSError:
         handle.close()
         raise
-    task = BgTask(id=task_id, command=command, run_id=run_id, process=process,
-                  log_path=log_path, started_at=time.time(), _handle=handle)
-    with _lock:
-        _tasks[task_id] = task
-    _prune()
-    return task
+    process._aida_log_handle = handle  # type: ignore[attr-defined]
+    return process
 
 
 def wait(task: BgTask, seconds: float) -> bool:
@@ -170,9 +198,23 @@ def _settle(task: BgTask) -> None:
     code = task.process.poll()
     if code is None:
         return
+    blocked = sandbox.kill_reason(task.process) or (
+        sandbox.memory_ceiling_hit(task.process) and code != 0)
+    if blocked and code != 0:
+        # 被看门狗终止：状态是 KILLED 而不是 FAILED——"命令写崩了"和
+        # "系统把它按住了"对用户是两回事，排障时第一眼就要能分开
+        task.status = KILLED
+    else:
+        task.status = COMPLETED if code == 0 else FAILED
     task.exit_code = code
-    task.status = COMPLETED if code == 0 else FAILED
     task.ended_at = time.time()
+    handle = getattr(task.process, "_aida_log_handle", None)
+    if handle is not None:
+        try:
+            handle.close()
+        except OSError:
+            pass
+        task.process._aida_log_handle = None  # type: ignore[attr-defined]
     if task._handle is not None:
         try:
             task._handle.close()
@@ -254,27 +296,10 @@ def kill(task_id: str) -> bool:
     return True
 
 
-def _kill_tree(process: subprocess.Popen) -> None:
-    if process.poll() is not None:
-        return
-    if os.name == "nt":
-        try:
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)],
-                           capture_output=True, timeout=10)
-        except (OSError, subprocess.SubprocessError):
-            pass
-        for stop in (process.terminate, process.kill):
-            if process.poll() is not None:
-                return
-            try:
-                stop()
-            except OSError:
-                return
-        return
-    try:
-        os.killpg(process.pid, 9)
-    except (ProcessLookupError, OSError):
-        pass
+def _kill_tree(process: Any) -> None:
+    # 进程树统一交给 sandbox.terminate：沙箱进程用 TerminateJobObject（连子进程一起），
+    # 裸跑进程沿用 taskkill /T（Windows）或 killpg（POSIX）
+    sandbox.terminate(process)
 
 
 def shutdown_all() -> None:

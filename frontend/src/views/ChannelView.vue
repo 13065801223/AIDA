@@ -181,7 +181,7 @@ onMounted(load)
     </el-card>
 
     <el-card shadow="never" class="channel__card">
-      <template #header>白名单（只认自己的 wxid / QQ openid）</template>
+      <template #header>白名单（只显示当前账号绑定的 wxid / QQ openid）</template>
       <div class="channel__form">
         <el-select v-model="form.channel" style="width: 120px">
           <el-option label="微信" value="WECHAT" />
@@ -263,13 +263,23 @@ onMounted(load)
   display: flex;
   flex-direction: column;
   gap: 16px;
-  padding: 20px;
+  padding: 20px 24px 40px;
+  /* 与知识库/记忆/账号页一致：主内容区是 overflow:hidden（聊天页自管滚动），
+     每个页面要自己滚。少了这两行，白名单一长就被裁在窗口外、连滚动条都没有。 */
+  height: 100%;
+  overflow: auto;
 }
 
 .channel__head {
   display: flex;
   align-items: center;
   justify-content: space-between;
+}
+
+.channel > * {
+  /* flex 容器会把卡片压扁去适配高度：压扁后表格被裁在卡片里，外层反而“没有可滚内容”。
+     固定住卡片高度，让内容把 scrollHeight 撑起来，overflow:auto 才有意义。 */
+  flex: 0 0 auto;
 }
 
 .channel__card {

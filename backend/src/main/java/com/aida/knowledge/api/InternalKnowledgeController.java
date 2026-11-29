@@ -8,10 +8,12 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.ArrayList;
@@ -113,6 +115,20 @@ public class InternalKnowledgeController {
     public Result<Map<String, Object>> hit(@PathVariable String memoryId) {
         memories.hit(memoryId);
         return Result.ok(Map.of("id", memoryId, "ok", true));
+    }
+
+    /**
+     * 该用户被 pin 住的记忆 id（agent 淘汰时排除）。
+     *
+     * <p>淘汰跑在 agent 侧（它才碰得到向量库），但"哪条被固定"的真相在库里。
+     * 让 agent 每次淘汰前来问一次，比把 pin 状态同步进向量 payload 可靠——
+     * 后者一旦漏同步，用户钉住的记忆会在某次淘汰里静默消失。</p>
+     */
+    @Operation(summary = "pin 住的记忆 id 列表（淘汰排除用）")
+    @GetMapping("/memories/pinned")
+    public Result<Map<String, Object>> pinned(@RequestParam String userId) {
+        List<String> ids = memories.pinnedIds(userId);
+        return Result.ok(Map.of("userId", userId, "ids", ids));
     }
 
     private static int intOf(Object value) {

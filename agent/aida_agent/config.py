@@ -170,6 +170,40 @@ class Settings(BaseSettings):
     # 空闲多久回收连接（秒）；0 = 不回收。远程连接与 node 进程都不该常驻
     mcp_idle_shutdown_sec: int = 900
 
+    # ---------------------------------------------------------------- 沙箱（M5-P4）
+    # off = 与 M1–M4 完全一致（裸跑）；light = Job Object + 受限令牌 + 环境/目录圈禁。
+    # 桌面版默认开 light：一条命令把内存吃光时，AIDA 主进程必须还活着。
+    sandbox_mode: str = "light"
+    # 沙箱不可用（创建作业/进程失败）时是否拒绝执行。true=拒绝（安全方向），
+    # false=降级裸跑（只在明确知道环境不支持时开）。
+    sandbox_fail_closed: bool = True
+    # 父进程退出时连带杀掉作业内所有进程（避免 AIDA 崩了留下一堆孤儿 cmd）
+    sandbox_kill_on_close: bool = True
+    # bash 单条命令的内存上限（MB）与 CPU 时间预算（秒）。CPU 预算按累计 CPU 时间算，
+    # 不是墙钟时间：编译类任务可以慢慢跑，但不能拿满多核一直烧。
+    sandbox_bash_memory_mb: int = 2048
+    # 看门狗动手的阈值 = 预算 × 该比例。作业上限只让分配失败，进程往往在
+    # 碰到 100% 之前就死于 MemoryError；提前一点杀才能稳定地"终止并说明原因"。
+    sandbox_memory_kill_ratio: float = 0.9
+    sandbox_bash_cpu_seconds: float = 600
+    # 作业 CPU 速率硬上限（百分比，0=不限制）。它会"限速"而不是"杀死"，
+    # 用来防止单条命令把机器拖到无法交互。
+    sandbox_cpu_rate_pct: int = 80
+    sandbox_max_processes: int = 16
+    # MCP 服务是常驻进程，只限内存与进程数（CPU 预算对常驻进程没有意义）
+    sandbox_mcp_memory_mb: int = 2048
+    sandbox_mcp_max_processes: int = 8
+    # MCP 默认不降权：它由部署者配置、且需要写 node 缓存；作业与内存上限仍然生效
+    sandbox_mcp_drop_privileges: bool = False
+    # bash 是否降权（CreateRestrictedToken + CreateProcessAsUser；失败自动回退继承令牌）
+    sandbox_drop_privileges: bool = True
+    # 沙箱目录（临时文件/工作目录）；留空 = <data_dir>/sandbox
+    sandbox_root: str = ""
+    # 允许作为工作目录的根（逗号分隔）；留空 = 主目录 + workspace_root + 沙箱目录
+    sandbox_allowed_roots: str = ""
+    # 看门狗轮询间隔（毫秒）：内存/CPU 越限的判定精度
+    sandbox_watch_interval_ms: int = 250
+
     # ---------------------------------------------------------------- Checkpointer
     # redis（dev/server）| sqlite（desktop）| memory（单测）
     checkpoint_backend: str = "redis"

@@ -3,12 +3,14 @@ package com.aida.skill.api;
 import com.aida.common.BizException;
 import com.aida.common.ErrorCode;
 import com.aida.common.Result;
+import com.aida.rbac.PermissionCode;
 import com.aida.skill.service.SkillService;
 import com.aida.skill.store.SkillEntity;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Size;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -31,6 +33,7 @@ import java.util.Map;
 @Tag(name = "技能")
 @RestController
 @RequestMapping("/api/v1/skills")
+@PreAuthorize("hasAuthority('" + PermissionCode.SKILL_READ + "')")
 public class SkillController {
 
     private final SkillService service;
@@ -53,6 +56,7 @@ public class SkillController {
 
     @Operation(summary = "上传技能（正文 + 可选脚本）")
     @PostMapping
+    @PreAuthorize("hasAuthority('" + PermissionCode.SKILL_WRITE + "')")
     public Result<Map<String, Object>> create(@Valid @RequestBody SkillRequest request,
                                               Authentication authentication) {
         SkillEntity entity = service.create(user(authentication), request.toDraft());
@@ -61,6 +65,7 @@ public class SkillController {
 
     @Operation(summary = "编辑技能（version 自增，agent 会据此重写落盘文件）")
     @PutMapping("/{id}")
+    @PreAuthorize("hasAuthority('" + PermissionCode.SKILL_WRITE + "')")
     public Result<Map<String, Object>> update(@PathVariable String id,
                                               @Valid @RequestBody SkillRequest request,
                                               Authentication authentication) {
@@ -69,6 +74,7 @@ public class SkillController {
 
     @Operation(summary = "启用/停用")
     @PutMapping("/{id}/enabled")
+    @PreAuthorize("hasAuthority('" + PermissionCode.SKILL_WRITE + "')")
     public Result<Map<String, Object>> setEnabled(@PathVariable String id,
                                                   @RequestBody EnabledRequest request,
                                                   Authentication authentication) {
@@ -78,6 +84,7 @@ public class SkillController {
 
     @Operation(summary = "删除技能（软删）")
     @DeleteMapping("/{id}")
+    @PreAuthorize("hasAuthority('" + PermissionCode.SKILL_WRITE + "')")
     public Result<Void> delete(@PathVariable String id, Authentication authentication) {
         String userId = user(authentication);
         service.remove(userId, id, userId);

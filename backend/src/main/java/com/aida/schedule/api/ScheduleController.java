@@ -3,6 +3,7 @@ package com.aida.schedule.api;
 import com.aida.common.BizException;
 import com.aida.common.ErrorCode;
 import com.aida.common.Result;
+import com.aida.rbac.PermissionCode;
 import com.aida.schedule.service.ScheduleService;
 import com.aida.schedule.store.ScheduledTaskEntity;
 import io.swagger.v3.oas.annotations.Operation;
@@ -11,6 +12,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import org.springframework.security.core.Authentication;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -33,6 +35,7 @@ import java.util.Map;
 @Tag(name = "定时任务")
 @RestController
 @RequestMapping("/api/v1/schedules")
+@PreAuthorize("hasAuthority('" + PermissionCode.SCHEDULE_READ + "')")
 public class ScheduleController {
 
     private final ScheduleService scheduleService;
@@ -54,6 +57,8 @@ public class ScheduleController {
 
     @Operation(summary = "新建定时任务")
     @PostMapping
+
+    @PreAuthorize("hasAuthority('" + PermissionCode.SCHEDULE_WRITE + "')")
     public Result<Map<String, Object>> create(@Valid @RequestBody ScheduleRequest request,
                                               Authentication authentication) {
         String user = requireUser(authentication);
@@ -64,6 +69,8 @@ public class ScheduleController {
 
     @Operation(summary = "修改定时任务")
     @PutMapping("/{id}")
+
+    @PreAuthorize("hasAuthority('" + PermissionCode.SCHEDULE_WRITE + "')")
     public Result<Map<String, Object>> update(@PathVariable String id,
                                               @Valid @RequestBody ScheduleRequest request,
                                               Authentication authentication) {
@@ -75,6 +82,8 @@ public class ScheduleController {
 
     @Operation(summary = "删除定时任务（软删）")
     @DeleteMapping("/{id}")
+
+    @PreAuthorize("hasAuthority('" + PermissionCode.SCHEDULE_WRITE + "')")
     public Result<Map<String, Object>> delete(@PathVariable String id, Authentication authentication) {
         String user = requireUser(authentication);
         scheduleService.delete(id, user, user);
@@ -83,6 +92,8 @@ public class ScheduleController {
 
     @Operation(summary = "启用/停用")
     @PostMapping("/{id}/toggle")
+
+    @PreAuthorize("hasAuthority('" + PermissionCode.SCHEDULE_WRITE + "')")
     public Result<Map<String, Object>> toggle(@PathVariable String id,
                                               @RequestParam boolean enabled,
                                               Authentication authentication) {
@@ -92,6 +103,8 @@ public class ScheduleController {
 
     @Operation(summary = "立即执行一次（不影响原有节奏）")
     @PostMapping("/{id}/run")
+
+    @PreAuthorize("hasAuthority('" + PermissionCode.SCHEDULE_WRITE + "')")
     public Result<Map<String, Object>> run(@PathVariable String id, Authentication authentication) {
         String user = requireUser(authentication);
         String messageId = scheduleService.runNow(id, user);

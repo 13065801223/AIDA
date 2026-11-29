@@ -61,8 +61,9 @@ onBeforeUnmount(() => {
           <RouterLink to="/permissions" class="app__link">权限</RouterLink>
           <RouterLink to="/mcp" class="app__link">MCP</RouterLink>
           <RouterLink to="/skills" class="app__link">技能</RouterLink>
+          <RouterLink to="/memory" class="app__link">记忆</RouterLink>
+          <RouterLink v-if="auth.multiUser && auth.isAdmin" to="/users" class="app__link">账号</RouterLink>
           <RouterLink to="/settings" class="app__link">模型设置</RouterLink>
-          <RouterLink to="/echo" class="app__link app__link--muted">链路自检</RouterLink>
         </nav>
       </div>
       <div class="app__meta">
@@ -129,9 +130,6 @@ onBeforeUnmount(() => {
   border-bottom-color: #4338ca;
 }
 
-.app__link--muted {
-  color: #9ca3af;
-}
 
 .app__meta {
   display: flex;

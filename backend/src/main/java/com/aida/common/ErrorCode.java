@@ -24,6 +24,8 @@ public enum ErrorCode {
     FORBIDDEN(10004, "无权访问", 403),
     LOGIN_FAILED(10005, "用户名或密码错误", 401),
     RATE_LIMITED(10006, "请求过于频繁", 429),
+    /** 桌面版单用户模式：多账号接口"存在但用不上"，明确告诉调用方，而不是 404 猜。 */
+    MULTI_USER_DISABLED(10007, "当前为单用户模式，不支持多账号管理", 409),
 
     SESSION_NOT_FOUND(20001, "会话不存在", 404),
     MESSAGE_EMPTY(20002, "消息内容不能为空", 400),

@@ -24,7 +24,7 @@ from langchain_core.messages import AIMessage, AIMessageChunk, SystemMessage, To
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import interrupt
 
-from .. import compaction, skills
+from .. import compaction, skills, taskcard
 from ..config import settings
 from ..digest import input_digest
 from ..ids import ulid
@@ -80,8 +80,18 @@ async def prepare(state: AidaState, config: RunnableConfig) -> dict:
     # M3.5：历史消息里的图片降级成 "[图片]"（只保留当前这条 user 消息的图）。
     # 在入口做而不是在 agent 里做：state 本身也要变小，checkpoint 才不会被 base64 撑爆。
     messages = compaction.strip_historical_images(state.get("messages") or [])
+    # 任务卡：进图时抽一次，之后每步注入、压缩时原样保留
+    card = taskcard.build_from_messages(messages)
+    if not card.empty():
+        try:
+            _sink(config).emit("task.card", {"runId": state.get("run_id", ""),
+                                             "sessionId": state.get("session_id", ""),
+                                             "taskCard": card.to_dict()})
+        except Exception as exc:  # noqa: BLE001 - 事件发不出去不该挡住 run
+            logger.warning("任务卡事件发送失败：%r", exc)
     return {
         "messages": messages,
+        "task_card": card.to_dict(),
         "step": state.get("step") or 0,
         "pending_tool": None,
         "pending_queue": [],
@@ -102,6 +112,24 @@ def _with_todos(messages: list, todos: list[dict]) -> list:
     同一份清单反复出现，白烧上下文；而提示词需要它，所以每次调用现拼。
     """
     snippet = todo.render_for_prompt(todos)
+    if not snippet:
+        return messages
+    context = SystemMessage(content=snippet)
+    if messages and getattr(messages[0], "type", "") == "system":
+        return [messages[0], context, *messages[1:]]
+    return [context, *messages]
+
+
+# --------------------------------------------------------------------- 任务卡注入
+
+def _with_task_card(messages: list, state: AidaState) -> list:
+    """任务卡做成**临时** system 片段（与清单、技能目录同一套路）。
+
+    每步都注入的成本是几十个 token，收益是"约束不会因为轮次变多而漂移"。
+    压缩时还会再拼一次全文进压缩后的消息里——两处都保留，是因为
+    "模型这一步没看到约束"和"压缩时把约束丢了"是两个不同的失效点。
+    """
+    snippet = taskcard.from_state(state).render()
     if not snippet:
         return messages
     context = SystemMessage(content=snippet)
@@ -208,8 +236,24 @@ async def agent(state: AidaState, config: RunnableConfig) -> dict:
                        run_id, _usage_total(state.get("usage") or {}), max_tokens)
         return {"error": "RUN_TOKEN_LIMIT"}
 
-    # 便宜的三层压缩在每次调模型前跑，不产生额外模型调用
-    messages = compaction.shrink_before_call(list(state["messages"]))
+    # 便宜的三层压缩在每次调模型前跑，不产生额外模型调用。
+    # 发生压缩时发一条 compact 事件：界面上"这一轮上下文被砍了多少"就是它
+    messages, shrink = compaction.shrink_before_call_report(list(state["messages"]))
+    if shrink is not None:
+        sink.emit("compact", {
+            "runId": run_id,
+            "layer": shrink.layer,
+            "trigger": "CALL_BUDGET",
+            "beforeMessages": shrink.before_messages,
+            "afterMessages": shrink.after_messages,
+            "droppedMessages": shrink.dropped_messages,
+            "tokensBefore": shrink.tokens_before,
+            "tokensAfter": shrink.tokens_after,
+            "windowTokens": int(settings.context_window_tokens),
+            "dropped": compaction.dropped_preview(list(state["messages"])),
+            "taskCard": state.get("task_card") or {},
+        })
+    messages = _with_task_card(messages, state)
     messages = _with_todos(messages, list(state.get("todos") or []))
     messages = _with_skills(messages, state)
     messages = _with_context(messages, list(state.get("retrieval") or []),
@@ -572,13 +616,30 @@ async def compact(state: AidaState, config: RunnableConfig) -> dict:
             active_request = compaction._text_of(message)
             break
 
+    card = taskcard.from_state(state)
     try:
-        new_messages = await compaction.compact_history(utility_llm, messages, active_request)
+        new_messages = await compaction.compact_history(
+            utility_llm, messages, active_request, task_card=card.render())
     except Exception as exc:  # 压缩失败不能把整轮打挂
         logger.error("上下文压缩失败，保留原历史：%s", exc)
         return {"need_compact": False}
 
     logger.info("上下文已压缩：run=%s 原 %d 条 → 1 条", state.get("run_id"), len(messages))
+    # 第 4 层：模型总结。丢的是"整段历史"，所以这里必须把丢弃摘要与任务卡都带上，
+    # 否则界面上只剩一个"压缩了 1 次"的数字，等于什么都没说
+    _sink(config).emit("compact", {
+        "runId": state.get("run_id", ""),
+        "layer": 4,
+        "trigger": "TOKEN_RATIO",
+        "beforeMessages": len(messages),
+        "afterMessages": len(new_messages),
+        "droppedMessages": max(0, len(messages) - len(new_messages)),
+        "tokensBefore": compaction.estimate_tokens(messages),
+        "tokensAfter": compaction.estimate_tokens(new_messages),
+        "windowTokens": int(settings.context_window_tokens),
+        "dropped": compaction.dropped_preview(messages),
+        "taskCard": card.to_dict(),
+    })
     return {
         "messages": new_messages,
         "compacted": int(state.get("compacted") or 0) + 1,

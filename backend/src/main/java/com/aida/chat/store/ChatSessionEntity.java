@@ -39,6 +39,13 @@ public class ChatSessionEntity {
     @TableField("permission_mode")
     private String permissionMode;
 
+    /** 任务卡 JSON（M5-P3）：{"goal": "...", "constraints": ["..."]}，压缩时不可丢。 */
+    @TableField("task_card")
+    private String taskCard;
+
+    @TableField("task_card_at")
+    private LocalDateTime taskCardAt;
+
     @TableField("created_at")
     private LocalDateTime createdAt;
 

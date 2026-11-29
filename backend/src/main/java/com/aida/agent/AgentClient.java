@@ -164,6 +164,29 @@ public class AgentClient {
         }
     }
 
+    /**
+     * 删除长期记忆的向量点（M5-P3 记忆管理界面）。
+     *
+     * <p>数据库行是软删，但向量库没有"软删"概念——不删的话，下一次召回仍会把
+     * 用户刚删掉的记忆取回来。所以删除是两步：Java 标记 + agent 清向量。
+     * 清理失败只告警：检索侧会按在库记录过滤掉已删条目（见 kb/memory.py）。</p>
+     */
+    public void forgetMemories(java.util.List<String> memoryIds, String userId) {
+        if (memoryIds == null || memoryIds.isEmpty()) {
+            return;
+        }
+        try {
+            com.aida.config.AidaProperties.Knowledge knowledge = props.getKnowledge();
+            String collection = knowledge.getMemoryCollection() + "_" + knowledge.getDim();
+            postJson(trimTrailingSlash(baseUrl()) + props.getAgent().getKbPath() + "/memory/forget",
+                    Map.of("memoryIds", memoryIds, "userId", userId == null ? "" : userId,
+                            "collection", collection, "dim", knowledge.getDim()),
+                    15, "清理记忆向量");
+        } catch (RuntimeException ex) {
+            log.warn("清理记忆向量失败：count={} err={}", memoryIds.size(), ex.toString());
+        }
+    }
+
     /** 内部 JSON POST：非 200 视为失败并抛 BizException（与 getJson 的"静默降级"不同）。 */
     public Map<String, Object> postJson(String url, Map<String, Object> body, int timeoutSec, String what) {
         String json = encode(body);

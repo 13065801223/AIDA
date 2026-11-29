@@ -35,7 +35,10 @@ public class RunStreamController {
     @GetMapping(value = "/{runId}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter events(@PathVariable String runId,
                              @RequestParam(value = "lastEventId", required = false) String lastEventId,
-                             @RequestHeader(value = "Last-Event-ID", required = false) String lastEventIdHeader) {
+                             @RequestHeader(value = "Last-Event-ID", required = false) String lastEventIdHeader,
+                             java.security.Principal principal) {
+        // 跨用户订阅别人的事件流等于旁路读走全部工具输出，必须在开流之前挡掉
+        runService.requireOwner(runId, principal == null ? null : principal.getName());
         long after = parseSeq(lastEventId != null ? lastEventId : lastEventIdHeader);
         return runService.subscribe(runId, after, TraceIdHolder.current());
     }

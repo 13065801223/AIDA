@@ -35,8 +35,7 @@ public class GlobalExceptionHandler {
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
-    public ResponseEntity<Result<Void>> handleInvalid(MethodArgumentNotValidException ex) {
-        String detail = ex.getBindingResult().getFieldErrors().stream()
+    public ResponseEntity<Result<Void>> handleInvalid(MethodArgumentNotValidException ex) {        String detail = ex.getBindingResult().getFieldErrors().stream()
                 .map(this::formatFieldError)
                 .collect(Collectors.joining("; "));
         log.warn("validation failed: {}", detail);
@@ -93,6 +92,29 @@ public class GlobalExceptionHandler {
             cursor = cursor.getCause();
         }
         return false;
+    }
+
+    /**
+     * 方法级鉴权失败（{@code @PreAuthorize}）：必须落成 403，不能落到 500。
+     *
+     * <p>Security 的 {@code accessDeniedHandler} 只拦"过滤器链里的拒绝"，
+     * 方法级拒绝是在控制器调用时抛的异常，走的是 MVC 异常解析——不显式处理
+     * 就会变成"权限不足 → 系统内部错误"，前端只能显示"服务器错误"。</p>
+     */
+    @ExceptionHandler(org.springframework.security.access.AccessDeniedException.class)
+    public ResponseEntity<Result<Void>> handleAccessDenied(
+            org.springframework.security.access.AccessDeniedException ex) {
+        log.warn("权限不足：{}", ex.getMessage());
+        return ResponseEntity.status(ErrorCode.FORBIDDEN.httpStatus())
+                .body(Result.fail(ErrorCode.FORBIDDEN));
+    }
+
+    @ExceptionHandler(org.springframework.security.core.AuthenticationException.class)
+    public ResponseEntity<Result<Void>> handleAuthentication(
+            org.springframework.security.core.AuthenticationException ex) {
+        log.warn("认证失败：{}", ex.getMessage());
+        return ResponseEntity.status(ErrorCode.UNAUTHORIZED.httpStatus())
+                .body(Result.fail(ErrorCode.UNAUTHORIZED));
     }
 
     @ExceptionHandler(Exception.class)

@@ -238,6 +238,17 @@ public class RunRepository {
         }
     }
 
+    /** 归属：run 属于谁（M5-P3 跨用户隔离）；查不到返回 null。 */
+    public String findUserId(String runId) {
+        try {
+            AgentRunEntity entity = agentRunMapper.selectById(runId);
+            return entity == null ? null : entity.getUserId();
+        } catch (Exception ex) {
+            log.warn("查询 run 归属失败：runId={} err={}", runId, ex.toString());
+            return null;
+        }
+    }
+
     private RunEvent toEvent(RunEventEntity row) {
         Map<String, Object> data;
         try {

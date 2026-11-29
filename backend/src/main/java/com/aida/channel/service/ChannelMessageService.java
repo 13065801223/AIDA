@@ -115,8 +115,9 @@ public class ChannelMessageService {
         mapper.updateById(patch);
     }
 
-    public List<ChannelMessageEntity> recent(String channel, int limit) {
+    public List<ChannelMessageEntity> recent(String channel, int limit, String userId) {
         return mapper.selectList(Wrappers.<ChannelMessageEntity>lambdaQuery()
+                .eq(userId != null && !userId.isBlank(), ChannelMessageEntity::getUserId, userId)
                 .eq(channel != null && !channel.isBlank(), ChannelMessageEntity::getChannel, channel)
                 .orderByDesc(ChannelMessageEntity::getCreatedAt)
                 .last("LIMIT " + Math.max(1, Math.min(limit, 100))));

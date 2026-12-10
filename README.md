@@ -9,6 +9,7 @@
 ![Python](https://img.shields.io/badge/Python-3.11-blue)
 ![Vue](https://img.shields.io/badge/Vue-3.5-42b883)
 ![Platform](https://img.shields.io/badge/Platform-Windows-lightgrey)
+![License](https://img.shields.io/badge/License-MIT-yellow)
 
 ---
 
@@ -182,4 +183,6 @@ cd agent && pytest -q           # 186 项
 
 ## 许可
 
-暂未指定开源许可。在添加 `LICENSE` 前，默认保留所有权利。
+[MIT](LICENSE) © 2026 Fish
+
+可自由使用、修改、分发、商用，保留版权声明与许可声明即可。软件按「原样」提供，不附带任何担保。

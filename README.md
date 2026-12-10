@@ -162,16 +162,6 @@ cd backend && mvn test          # 200 项
 cd agent && pytest -q           # 186 项
 ```
 
-## 文档
-
-| 文档 | 内容 |
-|---|---|
-| [`docs/AIDA.md`](docs/AIDA.md) | 五阶段规划（原始需求） |
-| [`docs/AIDA-SPEC-v1.md`](docs/AIDA-SPEC-v1.md) | 开发规格书：16 章，所有架构决策以此为准 |
-| [`docs/AIDA-plan.md`](docs/AIDA-plan.md) | 里程碑、验收口径、进度记录 |
-| [`docs/RUN.md`](docs/RUN.md) | 本地运行、排障、IM 接入步骤 |
-| [`docs/adr/`](docs/adr/) | 架构决策记录（ADR） |
-| [`docs/开发总结/`](docs/开发总结/) | 每个里程碑的交付与偏离点 |
 
 ## 已知限制
 

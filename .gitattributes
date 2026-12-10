@@ -1,0 +1,31 @@
+# 换行符规范
+# 仓库里同时有 Windows 脚本和跨平台源码，不做规范的话 clone 到 Linux/Mac 后
+# .sh 会带 CRLF 导致 "bad interpreter"，而 .cmd 被转成 LF 又会行为异常。
+* text=auto
+
+# Windows 批处理必须 CRLF（cmd 读 LF 会在行尾留下字符）
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+
+# Shell 脚本必须 LF
+*.sh text eol=lf
+
+# 源码与文档统一 LF
+*.java text eol=lf
+*.py   text eol=lf
+*.ts   text eol=lf
+*.vue  text eol=lf
+*.json text eol=lf
+*.yml  text eol=lf
+*.yaml text eol=lf
+*.md   text eol=lf
+*.sql  text eol=lf
+
+# 二进制：不要让 git 尝试转换
+*.jar   binary
+*.exe   binary
+*.dll   binary
+*.png   binary
+*.jpg   binary
+*.ico   binary

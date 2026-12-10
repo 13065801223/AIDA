@@ -32,6 +32,8 @@ export const router = createRouter({
       meta: { adminOnly: true },
     },
     { path: '/settings', name: 'settings', component: () => import('@/views/SettingsView.vue') },
+    // M5-P6：授权状态与激活（默认关闭时只显示"未启用"，不影响使用）
+    { path: '/license', name: 'license', component: () => import('@/views/LicenseView.vue') },
     // M0 的回显页保留：链路自检时还能用，不删已验收的能力
     { path: '/echo', name: 'echo', component: () => import('@/views/EchoView.vue') },
   ],

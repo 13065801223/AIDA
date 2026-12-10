@@ -2,14 +2,18 @@
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
+  configureOpenClaw,
   getChannelStatus,
+  getOpenClawStatus,
   listChannelAccounts,
   listChannelMessages,
   registerChannelAccount, removeChannelAccount,
   setChannelPermission, setChannelPin,
+  startOpenClaw,
   type ChannelAccount,
   type ChannelMessage,
   type ChannelStatus,
+  type OpenClawStatus,
 } from '@/api/channel'
 
 const status = ref<ChannelStatus | null>(null)
@@ -24,6 +28,15 @@ const pinDialog = ref<{ visible: boolean; account: ChannelAccount | null; pin: s
   account: null,
   pin: '',
 })
+
+const guide = ref<{
+  visible: boolean
+  stateDir: string
+  wechatPeer: string
+  qqPeer: string
+  status: OpenClawStatus | null
+  busy: boolean
+}>({ visible: false, stateDir: '', wechatPeer: '', qqPeer: '', status: null, busy: false })
 
 const gatewayTone = computed(() => {
   const value = status.value?.gatewayStatus
@@ -148,6 +161,93 @@ function statusTag(value: string) {
   return 'info'
 }
 
+// ---------------------------------------------------------------- OpenClaw 接入
+
+async function openGuide() {
+  guide.value.visible = true
+  await refreshGuide()
+}
+
+async function refreshGuide() {
+  guide.value.busy = true
+  try {
+    const info = await getOpenClawStatus(guide.value.stateDir || undefined)
+    guide.value.status = info
+    if (!guide.value.stateDir) guide.value.stateDir = info.stateDir
+    if (!guide.value.wechatPeer) guide.value.wechatPeer = info.wechatPeer
+    if (!guide.value.qqPeer) guide.value.qqPeer = info.qqPeer
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '探测 OpenClaw 失败')
+  } finally {
+    guide.value.busy = false
+  }
+}
+
+async function applyGuide() {
+  if (!guide.value.wechatPeer.trim() && !guide.value.qqPeer.trim()) {
+    ElMessage.warning('请至少填写一个微信 / QQ 会话方 ID')
+    return
+  }
+  guide.value.busy = true
+  try {
+    const result = await configureOpenClaw({
+      stateDir: guide.value.stateDir,
+      wechatPeer: guide.value.wechatPeer,
+      qqPeer: guide.value.qqPeer,
+    })
+    ElMessage.success(`已写入接入配置${result.backupPath ? '（旧配置已备份）' : ''}`)
+    await refreshGuide()
+    await load()
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '写入失败')
+  } finally {
+    guide.value.busy = false
+  }
+}
+
+async function launchGateway() {
+  guide.value.busy = true
+  try {
+    await startOpenClaw(guide.value.stateDir)
+    ElMessage.success('已请求启动 Gateway，约 10 秒后点「刷新状态」')
+    await refreshGuide()
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '启动失败')
+  } finally {
+    guide.value.busy = false
+  }
+}
+
+async function copyText(text: string, label: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+    ElMessage.success(`${label}已复制`)
+  } catch {
+    ElMessage.warning('复制失败，请手动选择文本')
+  }
+}
+
+async function registerFromMessage(row: ChannelMessage) {
+  if (!row.peerId) {
+    ElMessage.warning('这条消息没有记录会话方 ID')
+    return
+  }
+  saving.value = true
+  try {
+    await registerChannelAccount({
+      channel: row.channel,
+      externalId: row.peerId,
+      displayName: '从最近消息登记',
+    })
+    ElMessage.success('已加入白名单')
+    await load()
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '登记失败')
+  } finally {
+    saving.value = false
+  }
+}
+
 onMounted(load)
 </script>
 
@@ -170,6 +270,9 @@ onMounted(load)
           <div class="channel__label">OpenClaw Gateway</div>
           <el-tag :type="gatewayTone" effect="light">{{ gatewayText }}</el-tag>
           <div class="channel__hint">{{ status?.gatewayUrl }}</div>
+          <el-button text size="small" type="primary" class="channel__guide-btn" @click="openGuide">
+            远程访问连接说明
+          </el-button>
         </div>
         <div>
           <div class="channel__label">限频 / 分段</div>
@@ -235,7 +338,14 @@ onMounted(load)
             <el-tag :type="statusTag(row.status)" effect="light" size="small">{{ row.status }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="preview" label="内容" min-width="320" />
+        <el-table-column prop="preview" label="内容" min-width="260" />
+        <el-table-column label="操作" width="100">
+          <template #default="{ row }">
+            <el-button text size="small" type="primary" :loading="saving" @click="registerFromMessage(row)">
+              登记白名单
+            </el-button>
+          </template>
+        </el-table-column>
       </el-table>
     </el-card>
 
@@ -253,6 +363,58 @@ onMounted(load)
       <template #footer>
         <el-button @click="pinDialog.visible = false">取消</el-button>
         <el-button type="primary" @click="submitPin">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="guide.visible" title="远程访问（OpenClaw）连接说明" width="720px">
+      <el-alert type="info" :closable="false" show-icon class="channel__hint"
+        title="AIDA 只监听 127.0.0.1，OpenClaw 必须与 AIDA 装在同一台电脑。微信/QQ 扫码登录只能本人完成，AIDA 不代办。" />
+
+      <el-steps :active="status?.gatewayStatus === 'UP' ? 4 : guide.status?.configured ? 3 : 1" simple class="channel__steps">
+        <el-step title="安装 / 检测" />
+        <el-step title="写入接入配置" />
+        <el-step title="启动 Gateway" />
+        <el-step title="扫码登录 + 绑定会话" />
+      </el-steps>
+
+      <div class="channel__guide-status">
+        <div><b>state 目录：</b>{{ guide.status?.stateDir || '-' }}</div>
+        <div><b>配置文件：</b>{{ guide.status?.configExists ? '已找到' : '未找到' }}</div>
+        <div><b>接入配置：</b>{{ guide.status?.configured ? '已写入 aida-acp.cmd' : '尚未写入' }}</div>
+        <div><b>Gateway：</b>{{ guide.status?.gatewayCmdExists ? '启动脚本已找到' : '未找到 run-gateway.cmd' }}</div>
+      </div>
+
+      <el-form label-position="top" class="channel__guide-form">
+        <el-form-item label="OpenClaw state 目录（默认 ~/.openclaw；你本机可能在 D:\OpenClaw\state）">
+          <el-input v-model="guide.stateDir" placeholder="留空自动探测" />
+        </el-form-item>
+        <div class="channel__guide-row">
+          <el-form-item label="微信 peer（可选，已从配置读取）">
+            <el-input v-model="guide.wechatPeer" placeholder="o9cq80...@im.wechat" />
+          </el-form-item>
+          <el-form-item label="QQ peer（可选）">
+            <el-input v-model="guide.qqPeer" placeholder="QQ openid" />
+          </el-form-item>
+        </div>
+      </el-form>
+
+      <ol class="channel__guide-steps">
+        <li>点「重新检测」；若未安装 OpenClaw，先安装并登录微信 / QQ 插件。</li>
+        <li>点「写入接入配置」：自动备份 <code>openclaw.json</code>，把 AIDA 的 ACP 入口写进去。</li>
+        <li>点「启动 Gateway」；启动后在微信/QQ 里对助手会话执行绑定命令：</li>
+      </ol>
+      <div class="channel__guide-copy">
+        <code>/acp spawn aida-agent --bind here</code>
+        <el-button size="small" @click="copyText('/acp spawn aida-agent --bind here', '微信绑定命令')">复制微信命令</el-button>
+        <code>/acp spawn aida-agent-qq --bind here</code>
+        <el-button size="small" @click="copyText('/acp spawn aida-agent-qq --bind here', 'QQ绑定命令')">复制 QQ 命令</el-button>
+      </div>
+      <p class="channel__hint">绑定成功后直接发消息即可。若提示"该账号不在白名单"，在下方「最近消息」里点「登记白名单」。</p>
+
+      <template #footer>
+        <el-button :loading="guide.busy" @click="refreshGuide">刷新状态</el-button>
+        <el-button :loading="guide.busy" @click="launchGateway">启动 Gateway</el-button>
+        <el-button type="primary" :loading="guide.busy" @click="applyGuide">写入接入配置</el-button>
       </template>
     </el-dialog>
   </div>
@@ -313,5 +475,56 @@ onMounted(load)
   gap: 8px;
   margin-bottom: 12px;
   flex-wrap: wrap;
+}
+
+.channel__guide-btn {
+  margin-top: 2px;
+  padding: 0;
+  height: auto;
+}
+
+.channel__steps {
+  margin: 16px 0;
+}
+
+.channel__guide-status {
+  background: var(--el-fill-color-light);
+  border-radius: 8px;
+  padding: 10px 14px;
+  font-size: 12px;
+  line-height: 1.9;
+  margin-bottom: 12px;
+}
+
+.channel__guide-row {
+  display: flex;
+  gap: 12px;
+}
+
+.channel__guide-row > * {
+  flex: 1;
+  min-width: 0;
+}
+
+.channel__guide-steps {
+  font-size: 13px;
+  line-height: 1.9;
+  padding-left: 20px;
+  margin-bottom: 8px;
+}
+
+.channel__guide-copy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.channel__guide-copy code {
+  background: var(--el-fill-color-light);
+  padding: 4px 8px;
+  border-radius: 4px;
+  font-size: 12px;
 }
 </style>

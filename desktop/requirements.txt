@@ -1,0 +1,11 @@
+# 桌面壳/启动器的运行期依赖（打包进 AIDA.exe）
+# 选型理由见 packaging/README.md 与 docs/开发总结/M5-4：
+#   pystray    -> 托盘图标（Windows 用 Shell_NotifyIcon）
+#   pillow     -> 程序图标（代码绘制，避免二进制资源）
+#   pyinstaller-> 打包（构建期）
+# 说明：不用 pywebview/Tauri/Electron——本机 pythonnet 无法加载（.NET 侧报
+# Failed to resolve Python.Runtime.Loader.Initialize），Tauri 需要 Rust+MSVC。
+# 窗口用系统自带 Edge 的 --app 模式，启动画面用标准库 tkinter。
+pystray>=0.19,<1.0
+pillow>=10.0,<14.0
+pyinstaller>=6.10,<7.0

@@ -1,6 +1,7 @@
 package com.aida.auth.api;
 
 import com.aida.auth.AuthService;
+import com.aida.auth.DeviceTokenService;
 import com.aida.auth.UserDirectory;
 import com.aida.auth.store.SysUserEntity;
 import com.aida.common.BizException;
@@ -43,11 +44,14 @@ public class UserController {
     private final UserDirectory users;
     private final AuthService authService;
     private final AuditService audit;
+    private final DeviceTokenService deviceTokens;
 
-    public UserController(UserDirectory users, AuthService authService, AuditService audit) {
+    public UserController(UserDirectory users, AuthService authService, AuditService audit,
+                          DeviceTokenService deviceTokens) {
         this.users = users;
         this.authService = authService;
         this.audit = audit;
+        this.deviceTokens = deviceTokens;
     }
 
     @Operation(summary = "账号列表")
@@ -78,6 +82,10 @@ public class UserController {
         requireMultiUser();
         SysUserEntity updated = users.update(id, operator(authentication),
                 request.displayName(), request.role(), request.status());
+        if (!"ACTIVE".equals(updated.getStatus())) {
+            // 停用后旧设备不能再免密进来
+            deviceTokens.revokeAll(id);
+        }
         audit.record(operator(authentication), "USER_UPDATE", updated.getUsername(),
                 Map.of("role", updated.getRole(), "status", updated.getStatus(), "targetId", id));
         return Result.ok(UserView.of(updated));
@@ -90,6 +98,8 @@ public class UserController {
                                       Authentication authentication) {
         requireMultiUser();
         users.resetPassword(id, request.password());
+        // 改密即踢掉所有"记住此设备"：否则旧凭据还能免密登录
+        deviceTokens.revokeAll(id);
         // 只记"谁被重置了"，绝不记密码本身
         audit.record(operator(authentication), "USER_PASSWORD_RESET", id, Map.of());
         return Result.ok(null);
@@ -101,6 +111,7 @@ public class UserController {
     public Result<Void> delete(@PathVariable String id, Authentication authentication) {
         requireMultiUser();
         users.remove(id, operator(authentication));
+        deviceTokens.revokeAll(id);
         audit.record(operator(authentication), "USER_DELETE", id, Map.of());
         return Result.ok(null);
     }

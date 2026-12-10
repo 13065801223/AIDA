@@ -1,0 +1,21 @@
+{
+  "serverPort": 18080,
+  "agentPort": 18000,
+  "window": { "width": 1280, "height": 860, "minWidth": 960, "minHeight": 640 },
+  "tray": { "minimizeOnClose": true },
+  "autoStart": false,
+  "logLevel": "INFO",
+  "auth": { "accessTtl": "30d" },
+  "update": { "manifestUrl": "", "channel": "stable" },
+  "backend": {
+    "jvmArgs": [
+      "-Xms64m",
+      "-Xmx768m",
+      "-XX:MaxMetaspaceSize=320m",
+      "-XX:+UseSerialGC",
+      "-XX:TieredStopAtLevel=1"
+    ]
+  },
+  "agent": { "sandboxMode": "light", "browserChannel": "msedge" },
+  "env": {}
+}

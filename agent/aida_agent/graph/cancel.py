@@ -23,6 +23,9 @@ logger = logging.getLogger(__name__)
 
 _client: Any = None
 
+# desktop：没有 Redis，用进程内集合保存"已取消"标记（runId 不复用，无需 TTL 清理逻辑之外的处理）
+_memory_marks: set[str] = set()
+
 
 class RunCancelled(Exception):
     """节点边界检测到取消信号。"""
@@ -53,6 +56,8 @@ async def is_cancelled(run_id: str) -> bool:
     """读一次取消标记。**不消费**标记：同一 run 的多个节点都可能检查到。"""
     if not settings.cancel_check_enabled or not run_id:
         return False
+    if (settings.cancel_backend or "redis").strip().lower() == "memory":
+        return run_id in _memory_marks
     client = _ensure_client()
     if client is None:
         return False
@@ -79,6 +84,13 @@ async def request(run_id: str, ttl_sec: int = 3600) -> bool:
     """
     if not run_id:
         return False
+    if (settings.cancel_backend or "redis").strip().lower() == "memory":
+        _memory_marks.add(run_id)
+        # 进程内标记不会无限增长：一个 run 一个字符串，单进程生命周期内可忽略；
+        # 真正的上限由"run 数量"决定，而桌面版一次只会有少量并发 run
+        if len(_memory_marks) > 1000:
+            _memory_marks.clear()
+        return True
     client = _ensure_client()
     if client is None:
         return False
@@ -92,6 +104,7 @@ async def request(run_id: str, ttl_sec: int = 3600) -> bool:
 
 async def close() -> None:
     global _client
+    _memory_marks.clear()
     if _client is not None:
         try:
             await _client.aclose()

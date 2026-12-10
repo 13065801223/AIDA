@@ -1,0 +1,23 @@
+# ============================================================================
+# dev profile：本机开发（Docker 中间件）
+#
+# 与 application.yml 的差别只有"更像开发机"的默认值，不改变任何业务行为。
+# 数据源、Redis、Flyway 都在 application.yml 里（MySQL 是 dev/server 的默认）。
+# ============================================================================
+spring:
+  # 开发机：允许用仓库根的 .env 覆盖配置（properties 语法，缺失不报错）。
+  # 只挂在 dev/server 上，安装包（desktop）不读用户目录里的 .env。
+  config:
+    import:
+      - optional:file:./.env[.properties]
+      - optional:file:../.env[.properties]
+
+logging:
+  level:
+    com.aida: ${AIDA_LOG_LEVEL:DEBUG}
+    org.springframework.jdbc.core: INFO
+
+aida:
+  infra:
+    probe:
+      enabled: ${AIDA_INFRA_PROBE_ENABLED:true}

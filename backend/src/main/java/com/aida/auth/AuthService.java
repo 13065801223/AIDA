@@ -43,17 +43,20 @@ public class AuthService {
     private final UserDirectory users;
     private final LoginThrottle throttle;
     private final AuditService audit;
+    private final DeviceTokenService deviceTokens;
     /** 用于"用户不存在"分支的等时摘要，启动时现算，绝不参与任何真实校验。 */
     private final String dummyHash;
 
     public AuthService(AidaProperties props, PasswordEncoder passwordEncoder, JwtService jwtService,
-                       UserDirectory users, LoginThrottle throttle, AuditService audit) {
+                       UserDirectory users, LoginThrottle throttle, AuditService audit,
+                       DeviceTokenService deviceTokens) {
         this.props = props;
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
         this.users = users;
         this.throttle = throttle;
         this.audit = audit;
+        this.deviceTokens = deviceTokens;
         this.dummyHash = passwordEncoder.encode(java.util.UUID.randomUUID().toString());
     }
 
@@ -61,7 +64,7 @@ public class AuthService {
         return "db".equalsIgnoreCase(props.getAuth().getMode());
     }
 
-    public LoginResponse login(LoginRequest request, String ip) {
+    public LoginResponse login(LoginRequest request, String ip, String ua) {
         String key = (ip == null ? "unknown" : ip) + "|" + request.username();
         throttle.check(key);
         Optional<SysUserEntity> user = multiUser() ? loginByDatabase(request) : loginByConfig(request);
@@ -76,11 +79,30 @@ public class AuthService {
         users.touchLogin(entity.getId());
         audit.record(entity.getId(), "LOGIN", entity.getUsername(),
                 Map.of("role", entity.getRole(), "mode", mode()), ip, null);
-        log.info("登录成功：username={} role={} mode={}", entity.getUsername(), entity.getRole(), mode());
+        log.info("登录成功：username={} role={} mode={} remember={}",
+                entity.getUsername(), entity.getRole(), mode(), request.remember());
+        if (request.remember()) {
+            deviceTokens.remember(entity, ua);
+        }
         return issue(entity);
     }
 
     // ------------------------------------------------------------------ 分支
+
+    /**
+     * 本机凭据登录：不校验密码，只认"签发过的 token + 同一台机器"。
+     *
+     * <p>失败一律回 401（前端转登录页），不区分"没凭据/过期/换机"——
+     * 对用户来说处理方式相同，区分只会给攻击者信息。</p>
+     */
+    public LoginResponse deviceLogin(String ip, String ua) {
+        SysUserEntity entity = deviceTokens.login(ua)
+                .orElseThrow(() -> new BizException(ErrorCode.DEVICE_TOKEN_INVALID));
+        users.touchLogin(entity.getId());
+        audit.record(entity.getId(), "LOGIN", entity.getUsername(), Map.of("mode", "device"), ip, null);
+        log.info("本机凭据登录成功：username={}", entity.getUsername());
+        return issue(entity);
+    }
 
     private Optional<SysUserEntity> loginByDatabase(LoginRequest request) {
         Optional<SysUserEntity> found = users.findByUsername(request.username());

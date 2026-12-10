@@ -45,6 +45,7 @@ public class AidaProperties {
     private Chat chat = new Chat();
     private Vision vision = new Vision();
     private Channel channel = new Channel();
+    private License license = new License();
 
     @Data
     public static class Agent {
@@ -106,6 +107,11 @@ public class AidaProperties {
         private long eventFlushMs = 200;
         /** 取消信号 key 前缀，必须与 agent 的 AIDA_AGENT_CANCEL_KEY_PREFIX 一致。 */
         private String cancelKeyPrefix = "aida:cancel";
+        /**
+         * 取消信号存储：{@code redis}（dev/server）/ {@code memory}（desktop）。
+         * 见 CancelSignal 的两种实现。
+         */
+        private String cancelStore = "redis";
     }
 
     @Data
@@ -118,14 +124,45 @@ public class AidaProperties {
 
         private SingleUser singleUser = new SingleUser();
 
+        /** "记住此设备"：显式登录一次后，本机凭硬件指纹免密登录。 */
+        private Remember remember = new Remember();
+
         @Data
         public static class SingleUser {
             private String username;
-            /** 只存 BCrypt 摘要，禁止明文。 */
+            /** 只存 BCrypt 摘要，禁止明文。留空 = 首次启动由界面创建管理员。 */
             private String passwordHash;
             private String displayName = "AIDA Admin";
             private String role = "ADMIN";
         }
+
+        @Data
+        public static class Remember {
+            /** desktop 默认开；dev/server 默认关（服务器不该把免登录凭据写在磁盘上）。 */
+            private boolean enabled = false;
+            /** 有效期（天）。退出登录、改密、换机都会让凭据失效。 */
+            private int ttlDays = 180;
+        }
+    }
+
+    /**
+     * License（M5-P6，默认关闭）。
+     *
+     * <p>关闭时 {@code NoopLicenseService} 恒为"已授权"，不产生任何限制；
+     * 打开后未激活/指纹不符/过期都进只读模式，写接口返回 70001。</p>
+     */
+    @Data
+    public static class License {
+        /** 总开关：false 时完全不校验（默认，个人版与开发环境）。 */
+        private boolean enabled = false;
+        /** 未授权时是否真的拦截写操作（false 只提示、不拦截，便于灰度）。 */
+        private boolean enforced = false;
+        /** Ed25519 公钥（Base64，32 字节）。启用时必须配置。 */
+        private String publicKey = "";
+        /** 授权文件路径；留空 = {data-dir}/license/license.key。 */
+        private String file = "";
+        /** 签发方标识，写进状态便于排障。 */
+        private String issuer = "AIDA";
     }
 
     @Data
@@ -376,5 +413,11 @@ public class AidaProperties {
         private String gatewayUrl = "http://127.0.0.1:18789";
         /** 探测 Gateway 的超时（毫秒）：必须短，渠道页不能因为 sidecar 没起来而卡住。 */
         private int gatewayProbeTimeoutMs = 800;
+        /** 安装目录（由桌面启动器传入）：OpenClaw 接入脚本写在这里，不依赖开发机路径。 */
+        private String installDir = "";
+        /** OpenClaw state 目录：留空则用 OPENCLAW_STATE_DIR 或 ~/.openclaw。 */
+        private String openclawStateDir = "";
+        /** Gateway 启动脚本：留空则用 <state>/run-gateway.cmd；也允许用户在页面指定。 */
+        private String openclawGatewayCmd = "";
     }
 }

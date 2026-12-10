@@ -60,3 +60,15 @@ scripts/
 pip-unpack-*/
 pip-install-*/
 pip-ephem-wheel-cache-*/
+
+# ---- M5-P6 桌面端 ----
+desktop/.venv/
+desktop/build/
+desktop/dist/
+.aida-desktop-dev/
+packaging/build/
+packaging/dist/
+.tmp/
+desktop/shell-native/bin/
+desktop/shell-native/obj/
+desktop/shell-native/build-test*/

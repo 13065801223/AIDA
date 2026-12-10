@@ -140,22 +140,23 @@ public class InternalImController {
     @PostMapping("/bootstrap")
     public Result<BootstrapView> bootstrap(@Valid @RequestBody BootstrapRequest request) {
         String userId = resolveOwner(request.userId());
-        if (userId == null || userId.isBlank()) {
-            // 配置里给的是用户名（单用户/桌面形态），多用户模式下要换成 ULID：
-            // 否则白名单挂在一个"不存在的账号"上，通道页看不到、IM 起的会话也没人看得见
+        if (!ownerExists(userId)) {
+            // 配置里给的是用户名（单用户/桌面形态），多用户模式下要换成 ULID。
+            // 注意：桌面版首次初始化时用户名由用户自己定，配置里的 "aida" 往往不存在，
+            // 不能因为它"非空"就直接用——那会把白名单挂到一个不存在的账号上。
             userId = resolveOwner(props.getAuth().getSingleUser().getUsername());
         }
-        if (userId == null || userId.isBlank()) {
+        if (!ownerExists(userId)) {
             userId = jdbc.queryForList("SELECT user_id FROM chat_session WHERE user_id IS NOT NULL "
                             + "AND del_status = 0 ORDER BY created_at DESC LIMIT 1", String.class).stream()
                     .findFirst().map(this::resolveOwner).orElse(null);
         }
-        if (userId == null || userId.isBlank()) {
+        if (!ownerExists(userId)) {
             userId = jdbc.queryForList("SELECT id FROM sys_user WHERE status = 'ACTIVE' "
-                    + "AND del_status = 0 ORDER BY created_at LIMIT 1", String.class).stream()
+                            + "AND del_status = 0 ORDER BY created_at LIMIT 1", String.class).stream()
                     .findFirst().orElse(null);
         }
-        if (userId == null || userId.isBlank()) {
+        if (!ownerExists(userId)) {
             return Result.fail(com.aida.common.ErrorCode.BAD_REQUEST);
         }
         var account = accounts.register(userId, ChannelType.parse(request.channel()).name(),
@@ -170,6 +171,13 @@ public class InternalImController {
      * <p>顺序：已是有效 id → 原样返回；是用户名 → 换成 id；
      * 两者都不是（桌面版还没建库账号）→ 原样返回，保持单用户一致性。</p>
      */
+    /** 候选值必须真的是 sys_user.id，否则当作用户名继续解析。 */
+    private boolean ownerExists(String candidate) {
+        return candidate != null && !candidate.isBlank()
+                && !jdbc.queryForList("SELECT id FROM sys_user WHERE id = ? AND del_status = 0 LIMIT 1",
+                String.class, candidate).isEmpty();
+    }
+
     private String resolveOwner(String raw) {
         if (raw == null || raw.isBlank()) {
             return raw;

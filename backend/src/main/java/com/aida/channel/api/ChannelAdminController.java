@@ -3,6 +3,7 @@ package com.aida.channel.api;
 import com.aida.channel.domain.ChannelType;
 import com.aida.channel.service.ChannelAccountService;
 import com.aida.channel.service.ChannelMessageService;
+import com.aida.channel.service.OpenClawBridgeService;
 import com.aida.channel.store.ChannelAccountEntity;
 import com.aida.channel.store.ChannelMessageEntity;
 import com.aida.common.BizException;
@@ -52,12 +53,38 @@ public class ChannelAdminController {
     private final AidaProperties props;
     private final ChannelAccountService accounts;
     private final ChannelMessageService messages;
+    private final OpenClawBridgeService openclaw;
 
     public ChannelAdminController(AidaProperties props, ChannelAccountService accounts,
-                                  ChannelMessageService messages) {
+                                  ChannelMessageService messages,
+                                  OpenClawBridgeService openclaw) {
         this.props = props;
         this.accounts = accounts;
         this.messages = messages;
+        this.openclaw = openclaw;
+    }
+
+    @Operation(summary = "OpenClaw 接入状态（state 目录/是否已写配置/peer 预览）")
+    @GetMapping("/openclaw/status")
+    public Result<OpenClawBridgeService.OpenClawStatus> openclawStatus(
+            @RequestParam(required = false) String stateDir) {
+        return Result.ok(openclaw.status(stateDir));
+    }
+
+    @Operation(summary = "写入/备份 OpenClaw 接入配置（aida-acp.cmd）")
+    @PostMapping("/openclaw/configure")
+    @PreAuthorize("hasAuthority('" + PermissionCode.CHANNEL_WRITE + "')")
+    public Result<OpenClawBridgeService.ConfigureResult> configureOpenclaw(
+            @RequestBody OpenClawBridgeService.ConfigureRequest request) {
+        return Result.ok(openclaw.configure(request == null
+                ? new OpenClawBridgeService.ConfigureRequest(null, null, null) : request));
+    }
+
+    @Operation(summary = "启动 OpenClaw Gateway（只运行配置指定的脚本）")
+    @PostMapping("/openclaw/start")
+    @PreAuthorize("hasAuthority('" + PermissionCode.CHANNEL_WRITE + "')")
+    public Result<Boolean> startOpenclaw(@RequestBody(required = false) OpenClawBridgeService.ConfigureRequest request) {
+        return Result.ok(openclaw.startGateway(request == null ? null : request.stateDir()));
     }
 
     @Operation(summary = "渠道总状态（含 OpenClaw 可达性，失败只降级不报错）")

@@ -1,0 +1,27 @@
+# ============================================================================
+# server profile：私有服务器 / 演示环境
+#
+# 与 dev 的差别：
+#   - 绑定 0.0.0.0（由 Nginx/反代终止 TLS，SPEC §5.1）
+#   - TaskBus 走 RabbitMQ（ADR-0003；连不上直接启动失败，不静默降级）
+#   - 多用户账号体系（RBAC）
+# 数据源仍是 MySQL，见 application.yml。
+# ============================================================================
+server:
+  address: ${AIDA_SERVER_ADDRESS:0.0.0.0}
+
+spring:
+  config:
+    import:
+      - optional:file:./.env[.properties]
+      - optional:file:../.env[.properties]
+
+aida:
+  taskbus:
+    type: ${AIDA_TASKBUS_TYPE:rabbitmq}
+  auth:
+    mode: ${AIDA_AUTH_MODE:db}
+
+logging:
+  level:
+    com.aida: ${AIDA_LOG_LEVEL:INFO}

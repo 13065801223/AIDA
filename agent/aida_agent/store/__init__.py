@@ -38,17 +38,26 @@ async def create_checkpointer():
                                     ttl_sec=settings.checkpoint_ttl_sec)
 
     if backend == "sqlite":
+        import aiosqlite
         from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
         path = Path(settings.checkpoint_sqlite_path or
                     (Path(settings.data_dir) / "checkpoints.sqlite")).expanduser()
         path.parent.mkdir(parents=True, exist_ok=True)
-        saver = AsyncSqliteSaver.from_conn_string(str(path))
-        # from_conn_string 是上下文管理器，桌面版由启动器持有生命周期；
-        # 这里返回已经 enter 的实例，close 交给 launcher
-        instance = await saver.__aenter__()
+        # 不用 AsyncSqliteSaver.from_conn_string()：它返回的是 async context manager，
+        # 只 __aenter__ 不留引用的话，GC 会触发 __aexit__ 把连接关掉，下一次 run
+        # 就报 "threads can only be started once"（M5-P6 桌面实测踩到）。
+        conn = await aiosqlite.connect(str(path))
+        saver = AsyncSqliteSaver(conn)
+        await saver.setup()
+
+        async def _aclose() -> None:
+            await conn.close()
+
+        # main.py 的收尾只看 aclose 属性，挂在这里就不用为桌面版改生命周期代码
+        saver.aclose = _aclose  # type: ignore[attr-defined]
         logger.info("checkpoint 使用 SQLite：%s", path)
-        return instance
+        return saver
 
     from langgraph.checkpoint.memory import InMemorySaver
 

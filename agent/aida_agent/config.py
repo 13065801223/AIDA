@@ -24,7 +24,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "aida-agent"
-    version: str = "0.5.0-m35"
+    version: str = "1.0.0"
 
     # 监听地址与端口：必须由 AIDA_AGENT_HOST / AIDA_AGENT_PORT 下发。
     # 这是唯一对外暴露面（且必须是回环），所以不提供代码内默认值，缺配置直接拒绝启动。
@@ -53,6 +53,10 @@ class Settings(BaseSettings):
     # 取消信号：backend 写 Redis key，agent 在每个节点入口检查一次（M2 §6）
     cancel_key_prefix: str = "aida:cancel"
     cancel_check_enabled: bool = True
+    # redis（dev/server，跨进程）| memory（desktop，无 Redis 时进程内标记）。
+    # 桌面版后端与 agent 同机，取消的"立即生效"由内部 HTTP 的 task.cancel() 保证，
+    # memory 只是让"标记—边界检查"这条链路在两种部署下语义一致。
+    cancel_backend: str = "redis"
 
     # ---------------------------------------------------------------- 工具
     # 相对路径的基准目录；留空 = 当前用户主目录。

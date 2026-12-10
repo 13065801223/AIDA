@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
 
 import uvicorn
@@ -14,7 +15,14 @@ from .config import settings
 from .main import app
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args and args[0] == "--acp":
+        # 打包版入口：aida-agent.exe --acp --channel WECHAT --peer <id>
+        from .acp_server import main as acp_main
+
+        asyncio.run(acp_main(args[1:]))
+        return
     if not settings.host:
         sys.exit(
             "未配置 AIDA_AGENT_HOST（应为回环地址），拒绝启动。"

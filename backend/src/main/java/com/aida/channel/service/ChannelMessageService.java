@@ -6,6 +6,7 @@ import com.aida.common.Ulid;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 
@@ -16,9 +17,10 @@ import java.util.List;
 /**
  * 入站/出站消息的持久化：去重、幂等、状态流转。
  *
- * <p>去重靠唯一索引（channel + external_msg_id），不是"先查后写"——
- * 并发下先查后写必然漏，唯一索引才是真防线；捕获 {@link DuplicateKeyException}
- * 转成"重复消息"返回。</p>
+ * <p>去重靠唯一索引（channel + external_msg_id）作为最终防线；插入前先查一次是
+ * 为了**双方言一致**：MySQL 的唯一键冲突会被 Spring 翻成 {@code DuplicateKeyException}，
+ * 而 SQLite（xerial）翻出来的是 {@code UncategorizedSQLException}（错误码 19），
+ * 只 catch 前者会在桌面版变成 500。见 {@link #isDuplicate}。</p>
  */
 @Service
 public class ChannelMessageService {
@@ -36,6 +38,10 @@ public class ChannelMessageService {
     /** @return 新消息；重复消息返回 null（调用方按幂等处理） */
     public ChannelMessageEntity enqueue(String userId, String channel, String accountId, String peerId,
                                         String externalMsgId, String clientMsgId, String content) {
+        if (externalMsgId != null && !externalMsgId.isBlank() && existsByExternal(channel, externalMsgId)) {
+            log.info("重复消息已忽略：channel={} externalMsgId={} clientMsgId={}", channel, externalMsgId, clientMsgId);
+            return null;
+        }
         ChannelMessageEntity entity = new ChannelMessageEntity();
         entity.setId(Ulid.next());
         entity.setUserId(userId);
@@ -52,8 +58,11 @@ public class ChannelMessageService {
         try {
             mapper.insert(entity);
             return entity;
-        } catch (DuplicateKeyException ex) {
-            log.info("重复消息已忽略：channel={} externalMsgId={} clientMsgId={}",
+        } catch (DataAccessException ex) {
+            if (!isDuplicate(ex)) {
+                throw ex;
+            }
+            log.info("重复消息已忽略（唯一键冲突）：channel={} externalMsgId={} clientMsgId={}",
                     channel, externalMsgId, clientMsgId);
             return null;
         }
@@ -62,6 +71,9 @@ public class ChannelMessageService {
     /** 白名单外的消息也落一条 DROPPED，用于事后审计"谁在敲门"。 */
     public void recordDropped(String channel, String accountId, String peerId, String externalMsgId,
                               String content) {
+        if (externalMsgId != null && !externalMsgId.isBlank() && existsByExternal(channel, externalMsgId)) {
+            return;
+        }
         ChannelMessageEntity entity = new ChannelMessageEntity();
         entity.setId(Ulid.next());
         entity.setChannel(channel);
@@ -75,9 +87,38 @@ public class ChannelMessageService {
         entity.setUpdatedAt(now());
         try {
             mapper.insert(entity);
-        } catch (DuplicateKeyException ignored) {
+        } catch (DataAccessException ex) {
+            if (!isDuplicate(ex)) {
+                throw ex;
+            }
             // 同一 msgId 重复投递，忽略即可
         }
+    }
+
+    /** 同一渠道下这个外部消息 id 是否已经落过库（含逻辑删除行，唯一索引仍然生效）。 */
+    private boolean existsByExternal(String channel, String externalMsgId) {
+        Long count = mapper.selectCount(Wrappers.<ChannelMessageEntity>lambdaQuery()
+                .eq(ChannelMessageEntity::getChannel, channel)
+                .eq(ChannelMessageEntity::getExternalMsgId, externalMsgId));
+        return count != null && count > 0;
+    }
+
+    /**
+     * 判断是否唯一键冲突：MySQL 抛 {@link DuplicateKeyException}，
+     * SQLite 抛 {@code UncategorizedSQLException}（message 含 UNIQUE constraint failed）。
+     */
+    private static boolean isDuplicate(Throwable error) {
+        for (Throwable current = error; current != null; current = current.getCause()) {
+            if (current instanceof DuplicateKeyException) {
+                return true;
+            }
+            String message = current.getMessage();
+            if (message != null && (message.contains("UNIQUE constraint failed")
+                    || message.contains("Duplicate entry"))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public ChannelMessageEntity require(String id) {

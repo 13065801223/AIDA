@@ -32,6 +32,8 @@ dependencies = [
     #   体积影响：openpyxl + et_xmlfile ≈ +0.6MB venv，纯 Python 无二进制扩展。
     #   为什么不用 pandas：为了读一个 20MB 的表引入 numpy/pandas（+60MB）不划算。
     "openpyxl>=3.1,<4.0",
+    # M4 OpenClaw 接入：ACP JSON-RPC SDK（纯 Python，约 1MB；打包版 aida-agent.exe --acp 依赖）
+    "agent-client-protocol>=1.0,<2.0",
 ]
 
 [project.optional-dependencies]

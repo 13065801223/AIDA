@@ -56,3 +56,32 @@ export const setChannelPermission = (id: string, mode: string) =>
 
 export const removeChannelAccount = (id: string) =>
   deleteJson<void>(`/channels/accounts/${id}`)
+
+export interface OpenClawStatus {
+  stateDir: string
+  configPath: string
+  configExists: boolean
+  configured: boolean
+  wechatPeer: string
+  qqPeer: string
+  gatewayCmd: string
+  gatewayCmdExists: boolean
+}
+
+export function getOpenClawStatus(stateDir?: string): Promise<OpenClawStatus> {
+  return getJson<OpenClawStatus>(
+    `/channels/openclaw/status${stateDir ? `?stateDir=${encodeURIComponent(stateDir)}` : ''}`,
+  )
+}
+
+export function configureOpenClaw(body: {
+  stateDir?: string
+  wechatPeer?: string
+  qqPeer?: string
+}): Promise<{ configPath: string; backupPath: string; tokenPath: string }> {
+  return postJson('/channels/openclaw/configure', body)
+}
+
+export function startOpenClaw(stateDir?: string): Promise<boolean> {
+  return postJson<boolean>('/channels/openclaw/start', { stateDir })
+}

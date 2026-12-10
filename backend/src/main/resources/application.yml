@@ -20,11 +20,9 @@ spring:
     password: ${AIDA_RABBITMQ_PASSWORD:guest}
     virtual-host: ${AIDA_RABBITMQ_VHOST:/}
     connection-timeout: ${AIDA_RABBITMQ_TIMEOUT_MS:3000}
-  # 配置全部外置：优先读当前目录 / 上级目录的 .env（properties 语法），缺失不报错
-  config:
-    import:
-      - optional:file:./.env[.properties]
-      - optional:file:../.env[.properties]
+  # 配置全部外置：dev/server 会额外读当前目录 / 上级目录的 .env（见 application-dev.yml）。
+  # desktop（安装包）刻意不读 .env：用户机器上的任意 .env 都不该影响发行版行为，
+  # 桌面版的全部配置由启动器通过环境变量下发。
   profiles:
     active: ${AIDA_PROFILE:dev}
   threads:
@@ -75,6 +73,8 @@ spring:
 
 mybatis-plus:
   mapper-locations: classpath*:mapper/**/*.xml
+  # 双方言时间映射（SPEC §6.1）：SQLite 的 TEXT 列不能直接 getObject(LocalDateTime)
+  type-handlers-package: com.aida.common.db
   configuration:
     map-underscore-to-camel-case: true
     cache-enabled: false
@@ -114,7 +114,7 @@ springdoc:
     operations-sorter: method
 
 aida:
-  version: ${AIDA_APP_VERSION:0.5.0-m35}
+  version: ${AIDA_APP_VERSION:1.0.0}
   request-timeout-ms: ${AIDA_REQUEST_TIMEOUT_MS:30000}
   # 本地数据目录：主密钥文件、桌面版 SQLite、转录都落这里（不写死盘符）
   data-dir: ${AIDA_DATA_DIR:${user.home}/.aida}
@@ -123,7 +123,8 @@ aida:
     chat: true
     knowledge: true
     schedule: true
-    license: false
+    # 界面是否显示「授权」入口：跟着授权模块开关走，关掉时不打扰个人用户
+    license: ${AIDA_LICENSE_ENABLED:false}
   agent:
     base-url: ${AIDA_AGENT_BASE_URL}
     internal-token: ${AIDA_INTERNAL_TOKEN}
@@ -151,6 +152,10 @@ aida:
       password-hash: ${AIDA_ADMIN_PASSWORD_HASH}
       display-name: ${AIDA_ADMIN_DISPLAY_NAME:AIDA Admin}
       role: ${AIDA_ADMIN_ROLE:ADMIN}
+    # "记住此设备"：signing 一份带硬件指纹的本机凭据（auth_device）
+    remember:
+      enabled: ${AIDA_REMEMBER_ENABLED:false}
+      ttl-days: ${AIDA_REMEMBER_DAYS:180}
   echo:
     char-delay-ms: ${AIDA_ECHO_CHAR_DELAY_MS:100}
     heartbeat-sec: ${AIDA_ECHO_HEARTBEAT_SEC:15}
@@ -170,6 +175,8 @@ aida:
     event-flush-ms: ${AIDA_RUN_EVENT_FLUSH_MS:200}
     # 必须与 agent 的 AIDA_AGENT_CANCEL_KEY_PREFIX 一致，否则取消信号落不到同一把 key
     cancel-key-prefix: ${AIDA_CANCEL_KEY_PREFIX:aida:cancel}
+    # redis（dev/server，跨进程标记）| memory（desktop，无 Redis 时退化为进程内）
+    cancel-store: ${AIDA_CANCEL_STORE:redis}
   # TaskBus（SPEC §2.2）：redis=dev，inprocess=desktop/单测，rabbitmq=server（M4）
   taskbus:
     type: ${AIDA_TASKBUS_TYPE:redis}
@@ -234,6 +241,10 @@ aida:
     inbound-max-chars: ${AIDA_CHANNEL_INBOUND_MAX:8000}
     gateway-url: ${AIDA_CHANNEL_GATEWAY_URL:http://127.0.0.1:18789}
     gateway-probe-timeout-ms: ${AIDA_CHANNEL_PROBE_TIMEOUT_MS:800}
+    # OpenClaw 接入（桌面发行版由启动器传安装目录；stateDir 可在页面指定）
+    install-dir: ${AIDA_INSTALL_DIR:}
+    openclaw-state-dir: ${AIDA_OPENCLAW_STATE_DIR:}
+    openclaw-gateway-cmd: ${AIDA_OPENCLAW_GATEWAY_CMD:}
   # M5-P2：外部 MCP 工具。deny 表内置在 McpToolPolicy（不可被规则覆盖），
   # 这里只配"哪些工具可以免确认"——属于部署决策，跟着安装包一起审阅。
   mcp:
@@ -274,7 +285,13 @@ aida:
       api-key: ${AIDA_KB_EMBED_API_KEY:}
       model: ${AIDA_KB_EMBED_MODEL:}
   license:
-    enabled: false
+    # 授权模块（M5-P6）：默认关闭 = 恒授权；打开后未激活进只读降级。
+    # 公钥是 Ed25519 裸公钥的 Base64（32 字节），由发行方离线保存私钥。
+    enabled: ${AIDA_LICENSE_ENABLED:false}
+    enforced: ${AIDA_LICENSE_ENFORCED:false}
+    public-key: ${AIDA_LICENSE_PUBLIC_KEY:}
+    file: ${AIDA_LICENSE_FILE:}
+    issuer: ${AIDA_LICENSE_ISSUER:AIDA}
   hardware-check:
     enabled: false
 

@@ -47,8 +47,14 @@ public class StartupValidator implements InitializingBean {
         if (!StringUtils.hasText(props.getAuth().getSingleUser().getUsername())) {
             problems.add("aida.auth.single-user.username 缺失（AIDA_ADMIN_USERNAME）");
         }
+        boolean desktop = environment.matchesProfiles("desktop");
         if (!StringUtils.hasText(hash) || !hash.startsWith("$2")) {
-            problems.add("aida.auth.single-user.password-hash 必须是 BCrypt 摘要（AIDA_ADMIN_PASSWORD_HASH）");
+            if (desktop) {
+                // 桌面版：留空是正常状态，首次启动由界面创建管理员（SetupService）
+                log.info("未配置管理员密码摘要：首次启动将由界面创建管理员账号");
+            } else {
+                problems.add("aida.auth.single-user.password-hash 必须是 BCrypt 摘要（AIDA_ADMIN_PASSWORD_HASH）");
+            }
         }
         if (!problems.isEmpty()) {
             throw new IllegalStateException("配置校验失败（" + ErrorCode.CONFIG_INVALID.code() + "）：\n - "

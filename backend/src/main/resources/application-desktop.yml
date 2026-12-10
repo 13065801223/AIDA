@@ -1,0 +1,104 @@
+# ============================================================================
+# desktop profile：装到用户机器上的形态（SPEC §2.2）
+#
+#   业务库   MySQL        -> SQLite 单文件（{data-dir}/aida.db）
+#   迁移     Flyway       -> SqliteMigrator（Flyway 社区版不支持 SQLite）
+#   Checkpoint Redis      -> SQLite（agent 侧，见 AIDA_AGENT_CHECKPOINT_BACKEND）
+#   TaskBus  Redis Stream -> inprocess（ADR-0003 已有的实现）
+#   取消信号 Redis        -> 进程内（CancelSignal 的 memory 实现）
+#   向量     Qdrant Server-> Qdrant local（agent 侧，AIDA_AGENT_QDRANT_MODE=local）
+#   对象存储 MinIO        -> 本地盘（aida.upload.mode=local）
+#
+# 这个文件是"零容器"的全部秘密：没有任何一项依赖外部中间件。
+# 端口/密钥由桌面启动器在运行时通过环境变量下发，不写死在这里。
+# ============================================================================
+server:
+  address: ${AIDA_SERVER_ADDRESS:127.0.0.1}
+  # 不用 8080：开发机上经常同时跑 dev 后端，冲突时启动器会另选端口
+  port: ${AIDA_SERVER_PORT:18080}
+  tomcat:
+    # 临时目录放在数据目录里：用户机器上的 %TEMP% 可能被组策略/安全软件限制，
+    # 而 Tomcat 建不了临时目录会直接导致后端起不来
+    basedir: ${AIDA_DATA_DIR:${user.home}/.aida}/tmp/tomcat
+
+spring:
+  # 桌面版没有 Redis / RabbitMQ：直接排掉自动配置，
+  # 否则健康检查会把"没装中间件"报成 DOWN，用户以为程序坏了
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration
+      - org.springframework.boot.autoconfigure.data.redis.RedisRepositoriesAutoConfiguration
+      - org.springframework.boot.autoconfigure.amqp.RabbitAutoConfiguration
+  datasource:
+    driver-class-name: org.sqlite.JDBC
+    # journal_mode=WAL：读写不互相阻塞；busy_timeout：并发写等锁而不是立刻报错
+    url: jdbc:sqlite:${AIDA_DATA_DIR:${user.home}/.aida}/aida.db?journal_mode=WAL&busy_timeout=10000&synchronous=NORMAL&foreign_keys=on
+    username: ""
+    password: ""
+    hikari:
+      pool-name: aida-sqlite
+      # SQLite 单写者，但可以有多个读者：WAL 下 4 条连接足够（SSE/定时任务/前台）。
+      maximum-pool-size: ${AIDA_DB_POOL_MAX:4}
+      minimum-idle: 1
+      connection-timeout: 10000
+      initialization-fail-timeout: 1
+      data-source-properties:
+        # 关键：事务一开始就拿写锁（BEGIN IMMEDIATE）。
+        # 默认的 DEFERRED 是"先读后写"，两个连接同时升级会直接抛
+        # SQLITE_BUSY_SNAPSHOT，busy_timeout 对这种情况无效（重试才行）。
+        # IMMEDIATE 让后来的写事务在 busy_timeout 内排队，而不是随机 500。
+        transaction_mode: IMMEDIATE
+  flyway:
+    enabled: false
+  data:
+    redis:
+      repositories:
+        enabled: false
+
+management:
+  health:
+    redis:
+      enabled: false
+    rabbit:
+      enabled: false
+    db:
+      enabled: true
+
+aida:
+  features:
+    echo: false
+  upload:
+    mode: ${AIDA_UPLOAD_MODE:local}
+  taskbus:
+    type: ${AIDA_TASKBUS_TYPE:inprocess}
+  run:
+    cancel-store: ${AIDA_CANCEL_STORE:memory}
+  infra:
+    probe:
+      # 桌面版没有 Qdrant/MinIO 服务端，探测只会制造噪音
+      enabled: ${AIDA_INFRA_PROBE_ENABLED:false}
+  channel:
+    # 桌面版默认开启：后端只监听 127.0.0.1，外部进不来；真正的闸门是
+    # internal-token + 账号白名单 + OTP，而不是这个开关。
+    # 关掉会让"OpenClaw 明明在跑，渠道页却显示远程入口未启用"（已踩过）。
+    enabled: ${AIDA_CHANNEL_ENABLED:true}
+  auth:
+    # 桌面版就是"本机多账号"：账号存 SQLite，管理员可在 /users 里建账号、分权限。
+    mode: ${AIDA_AUTH_MODE:db}
+    single-user:
+      username: ${AIDA_ADMIN_USERNAME:aida}
+      # 留空 = 首次启动由界面创建管理员；预置环境（CI/E2E/企业批量部署）才配摘要
+      password-hash: ${AIDA_ADMIN_PASSWORD_HASH:}
+    remember:
+      # 首次输密码后可勾选"记住此设备"，之后凭硬件指纹免密进入
+      enabled: ${AIDA_REMEMBER_ENABLED:true}
+      ttl-days: ${AIDA_REMEMBER_DAYS:180}
+  # agent 与后端同机，端口由启动器分配
+  agent:
+    base-url: ${AIDA_AGENT_BASE_URL:http://127.0.0.1:18000}
+  knowledge:
+    temp-dir: ${AIDA_KB_TEMP_DIR:${AIDA_DATA_DIR:${user.home}/.aida}/tmp}
+
+logging:
+  level:
+    com.aida: ${AIDA_LOG_LEVEL:INFO}

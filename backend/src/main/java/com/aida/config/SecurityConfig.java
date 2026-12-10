@@ -40,6 +40,10 @@ public class SecurityConfig {
             "/api/v1/system/health",
             "/api/v1/system/config",
             "/api/v1/auth/login",
+            // 首次初始化与"记住此设备"：前者只在"库里没有账号"时有意义，
+            // 后者要拿本机文件 + 硬件指纹，二者都不吃用户 JWT
+            "/api/v1/auth/setup",
+            "/api/v1/auth/device",
             "/actuator/health",
             "/actuator/health/**",
             "/actuator/info",
@@ -77,6 +81,10 @@ public class SecurityConfig {
                     // 派发时做过了，ASYNC 只是把同一份响应收尾。
                     auth.dispatcherTypeMatchers(DispatcherType.ASYNC).permitAll();
                     auth.requestMatchers(PUBLIC_PATHS).permitAll();
+                    // 桌面版由后端托管前端（M5-P6）：SHELL 必须先拿到 index.html 才能渲染登录页，
+                    // 静态资源本身不含数据，真正的数据接口仍然逐个鉴权
+                    auth.requestMatchers("/", "/index.html", "/favicon.ico", "/config.json").permitAll();
+                    auth.requestMatchers("/assets/**").permitAll();
                     // /internal/** 不走用户 JWT：由 InternalAuthFilter 用内部令牌 + 回环来源校验
                     auth.requestMatchers("/internal/**").permitAll();
                     if (props.getSecurity().isEchoPermitAll()) {

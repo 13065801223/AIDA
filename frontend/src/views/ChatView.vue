@@ -329,10 +329,8 @@ async function removeSession(id: string) {
 onMounted(async () => {
   try {
     await chat.loadSessions()
-    // 新窗口/新标签页没有"本标签页会话" → 直接开一个新会话，不去继承别人的旧会话
-    if (!chat.currentSessionId) {
-      await chat.newSession()
-    }
+    // 不自动建会话：空会话也算一条记录，进来一次就多一条"未命名"。
+    // 首条消息发送时由 chat.send() 惰性创建（见 run/store.ts），侧栏"新建会话"仍可显式创建。
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : String(error))
   }

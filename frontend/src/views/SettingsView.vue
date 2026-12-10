@@ -277,6 +277,7 @@ onMounted(load)
             <el-select v-model="form.purpose">
               <el-option label="chat（主循环）" value="chat" />
               <el-option label="utility（压缩/摘要）" value="utility" />
+              <el-option label="embedding（知识库向量化）" value="embedding" />
             </el-select>
           </el-form-item>
         </div>
@@ -294,7 +295,16 @@ onMounted(load)
           </el-form-item>
         </div>
 
-        <div class="settings__row">
+        <el-alert
+          v-if="form.purpose === 'embedding'"
+          type="info"
+          :closable="false"
+          show-icon
+          class="settings__hint"
+          title="embedding 只需 baseUrl / model / API Key；向量维度由 AIDA_KB_DIM 统一控制（默认 1024），必须与模型实际输出一致。"
+        />
+
+        <div v-if="form.purpose !== 'embedding'" class="settings__row">
           <el-form-item label="temperature" class="settings__col">
             <el-input-number v-model="form.temperature" :min="0" :max="2" :step="0.1" />
           </el-form-item>
@@ -304,8 +314,8 @@ onMounted(load)
         </div>
 
         <div class="settings__row settings__row--switches">
-          <el-checkbox v-model="form.isDefault">设为默认（run 使用它）</el-checkbox>
-          <el-checkbox v-model="form.isFallback">作为兜底模型</el-checkbox>
+          <el-checkbox v-if="form.purpose !== 'embedding'" v-model="form.isDefault">设为默认（run 使用它）</el-checkbox>
+          <el-checkbox v-if="form.purpose !== 'embedding'" v-model="form.isFallback">作为兜底模型</el-checkbox>
           <el-checkbox v-model="form.enabled">启用</el-checkbox>
         </div>
 
@@ -346,6 +356,10 @@ onMounted(load)
 .settings__row {
   display: flex;
   gap: 16px;
+}
+
+.settings__hint {
+  margin: 4px 0 12px;
 }
 
 .settings__col {

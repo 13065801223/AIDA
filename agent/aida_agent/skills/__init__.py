@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import logging
 import shutil
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -68,10 +69,18 @@ def skills_root() -> Path:
 
 
 def seed_examples() -> None:
-    """首次启动把仓库里的示例 skill 复制到数据目录（已有内容一律不覆盖）。"""
+    """首次启动把仓库里的示例 skill 复制到数据目录（已有内容一律不覆盖）。
+
+    打包后（PyInstaller onedir）源码目录不存在，示例被放在 `_MEIPASS/skills.example`，
+    所以这里按"源码目录 → 打包资源目录"两处找；都没有就静默跳过（示例不是必需能力）。
+    """
     target = skills_root()
-    example = Path(__file__).resolve().parent.parent.parent / "skills.example"
-    if not example.is_dir():
+    candidates = [Path(__file__).resolve().parent.parent.parent / "skills.example"]
+    bundle = getattr(sys, "_MEIPASS", None)
+    if bundle:
+        candidates.append(Path(bundle) / "skills.example")
+    example = next((path for path in candidates if path.is_dir()), None)
+    if example is None:
         return
     copied = 0
     for source in example.iterdir():

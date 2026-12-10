@@ -29,7 +29,8 @@ async function checkHealth() {
 }
 
 async function logout() {
-  auth.logout()
+  // 服务端吊销本机凭据 + 删除 device.token，否则下次启动又自动进去了
+  await auth.logout()
   await router.replace({ name: 'login' })
 }
 
@@ -64,6 +65,7 @@ onBeforeUnmount(() => {
           <RouterLink to="/memory" class="app__link">记忆</RouterLink>
           <RouterLink v-if="auth.multiUser && auth.isAdmin" to="/users" class="app__link">账号</RouterLink>
           <RouterLink to="/settings" class="app__link">模型设置</RouterLink>
+          <RouterLink to="/license" class="app__link">授权</RouterLink>
         </nav>
       </div>
       <div class="app__meta">

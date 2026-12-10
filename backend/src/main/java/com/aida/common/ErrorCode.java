@@ -26,6 +26,11 @@ public enum ErrorCode {
     RATE_LIMITED(10006, "请求过于频繁", 429),
     /** 桌面版单用户模式：多账号接口"存在但用不上"，明确告诉调用方，而不是 404 猜。 */
     MULTI_USER_DISABLED(10007, "当前为单用户模式，不支持多账号管理", 409),
+    /** 首次启动：库里一个账号都没有，前端必须先走"创建管理员"。 */
+    SETUP_REQUIRED(10008, "首次使用，请先创建管理员账号", 412),
+    SETUP_ALREADY_DONE(10009, "管理员账号已存在，不能重复初始化", 409),
+    /** 设备凭据失效（换机/过期/退出登录）：前端回登录页，不是错误弹窗。 */
+    DEVICE_TOKEN_INVALID(10010, "本机免登录凭据已失效，请重新登录", 401),
 
     SESSION_NOT_FOUND(20001, "会话不存在", 404),
     MESSAGE_EMPTY(20002, "消息内容不能为空", 400),
@@ -77,6 +82,13 @@ public enum ErrorCode {
     CHANNEL_OTP_EXPIRED(80006, "口令已超时，请重新发起操作", 410),
     CHANNEL_PIN_NOT_SET(80007, "尚未设置审批 PIN，无法远程执行高危操作", 412),
     CHANNEL_DISABLED(80008, "远程入口未启用", 412),
+
+    // 7xxxx：授权（SPEC §5.4 预留段，M5-P6 启用）
+    LICENSE_REQUIRED(70001, "未授权：当前为只读模式，激活后可写入", 403),
+    LICENSE_INVALID(70002, "授权文件格式或签名无效", 400),
+    LICENSE_EXPIRED(70003, "授权已过期，请续期后重新激活", 403),
+    LICENSE_FINGERPRINT_MISMATCH(70004, "授权与本机硬件指纹不符", 403),
+    LICENSE_NOT_CONFIGURED(70005, "授权模块未正确配置（缺少公钥）", 500),
 
     SYSTEM_ERROR(90001, "系统内部错误", 500),
     CONFIG_INVALID(90002, "配置不完整或非法", 500);
